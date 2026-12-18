@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 把旧 vps-panel 的 config.json（+ 可选历史 JSON）导入 vps-panel-cf。
 // 用法:
-//   PANEL_URL=https://vpspanel.corg.cc.cd PANEL_USER=admin PANEL_PASS='密码' \
+//   PANEL_URL=https://panel.example.com PANEL_USER=admin PANEL_PASS='密码' \
 //     node scripts/import-from-panel.mjs /path/to/config.json [history.json]
 //   node scripts/import-from-panel.mjs --dry-run /path/to/config.json [history.json]
 //

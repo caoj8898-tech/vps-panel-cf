@@ -18,16 +18,16 @@ migrations_dir = "migrations"
 crons = ["*/5 * * * *"]
 
 # 自定义域名（二选一，部署时再打开）：
-# 方案 A（推荐）：复用现在的 vpspanel.corg.cc.cd。注意旧面板隧道还占着
+# 方案 A（推荐）：复用现在的 panel.example.com。注意旧面板隧道还占着
 #   这个域名，切换时要先停旧隧道的这条路由，再把域名绑到 Worker，
-#   Agent 的 PANEL_URL 不用改（还是 https://vpspanel.corg.cc.cd）。
+#   Agent 的 PANEL_URL 不用改（还是 https://panel.example.com）。
 # routes = [
-#   { pattern = "vpspanel.corg.cc.cd", custom_domain = true }
+#   { pattern = "panel.example.com", custom_domain = true }
 # ]
-# 方案 B：新子域名先并行试运行，如 vpscf.corg.cc.cd，
+# 方案 B：新子域名先并行试运行，如 panel-cf.example.com，
 #   确认没问题再切 Agent 的 PANEL_URL 和正式域名。
 # routes = [
-#   { pattern = "vpscf.corg.cc.cd", custom_domain = true }
+#   { pattern = "panel-cf.example.com", custom_domain = true }
 # ]
 
 # 可选密钥（用 wrangler secret put 设置，不要写在这里）：

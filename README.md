@@ -15,7 +15,7 @@
 
 ## 部署步骤
 
-准备：一个 Cloudflare 账号，域名在 Cloudflare 上（比如 corg.cc.cd）。下面命令由 Muse 代跑，用户不用自己敲。
+准备：一个 Cloudflare 账号，域名在 Cloudflare 上（比如 example.com）。下面命令由 Muse 代跑，用户不用自己敲。
 
 1. 建数据库并填 ID：
    `wrangler d1 create vps-panel-cf`，把输出的 database_id 填进 `wrangler.toml`（现在是占位符）。
@@ -28,14 +28,14 @@
    `wrangler deploy`
    之后每次推送 GitHub 都会自动部署（需要仓库里配好 CLOUDFLARE_API_TOKEN 和 CLOUDFLARE_ACCOUNT_ID 两个 Secret，由 Muse 设置；没配也能手动 `wrangler deploy`）。
 5. 绑域名（二选一，写在 wrangler.toml 注释里）：
-   - 复用现在的 `vpspanel.corg.cc.cd`：先停旧隧道里这个域名的路由，再在 wrangler.toml 打开 routes 重新部署。Agent 地址不用改。
-   - 先用新子域名并行试（比如 `vpscf.corg.cc.cd`），确认没问题再切换。
+   - 复用现在的 `panel.example.com`：先停旧隧道里这个域名的路由，再在 wrangler.toml 打开 routes 重新部署。Agent 地址不用改。
+   - 先用新子域名并行试（比如 `panel-cf.example.com`），确认没问题再切换。
 6. 打开面板域名，进 `/setup` 设置登录用户名和密码（填第 3 步的口令）。设好后 `/setup` 自动关闭。
 
 ## 加一台服务器
 
 1. 先在网页「设置」页新建服务器档案（ID、名称、国家、流量上限、计费方式、重置日、到期日）。ID 重复会被拒绝，不会覆盖原档案。
-2. 在被监控机上装 Agent，面板地址填面板域名（比如 `https://vpspanel.corg.cc.cd`，**不要填这台机自己的 IP**），Token 留空走自动配对；或者直接填档案里的 Token。
+2. 在被监控机上装 Agent，面板地址填面板域名（比如 `https://panel.example.com`，**不要填这台机自己的 IP**），Token 留空走自动配对；或者直接填档案里的 Token。
 3. 回设置页顶部「待绑定的 Agent」，选刚建的档案，点「绑到已有服务器」。
 4. 等约 1 分钟，首页刷新就能看到这台机上线。
 
@@ -46,7 +46,7 @@
 旧面板的 config.json 和历史数据可以导入，Agent Token、服务器档案、告警配置都会带过来：
 
 ```
-PANEL_URL=https://vpspanel.corg.cc.cd PANEL_USER=admin PANEL_PASS='你的密码' \
+PANEL_URL=https://panel.example.com PANEL_USER=admin PANEL_PASS='你的密码' \
   node scripts/import-from-panel.mjs /path/to/config.json [history.json]
 ```
 
