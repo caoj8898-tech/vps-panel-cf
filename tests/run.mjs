@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
 import { SETTINGS_HTML, SETUP_HTML } from "../src/settings-ui.js";
 import { beijingThemeName, THEME_CSS, themeSnippet, lightBgColor } from "../src/theme.js";
+import { computeQuota, estimateQuota, QUOTA_BUDGETS } from "../src/quota.js";
 
 let pass = 0, fail = 0;
 function ok(cond, name, extra = "") {
@@ -103,7 +104,7 @@ async function main() {
     const home = await req(env, "/", { headers: auth });
     eq(home.status, 200, "dashboard loads authed");
     ok(home.text.includes("全部对比") && home.text.includes("设置"), "dashboard has compare + settings");
-    ok(home.text.includes("15000") && home.text.includes("visibilityState"), "dashboard 15s visible-only polling");
+    ok(home.text.includes("homeRefreshMs = 15000") && home.text.includes("visibilityState") && home.text.includes("applyQuota"), "dashboard quota-aware visible-only polling (default 15s)");
     const settingsPage = await req(env, "/settings", { headers: auth });
     ok(settingsPage.text.includes("待绑定的 Agent") && settingsPage.text.includes("#30d158"), "settings page + apple switch");
     ok(settingsPage.text.indexOf("<h2>外观</h2>") > -1 && settingsPage.text.indexOf("<h2>外观</h2>") < settingsPage.text.indexOf("<h2>告警推送</h2>"), "settings appearance above alerts");
@@ -446,7 +447,7 @@ async function main() {
     // export completeness: SLA reports + events + alert dedup + state
     const exp7 = await req(env7, "/api/settings/export?history=1", { headers: auth7, now: T0 + 1080 });
     eq(exp7.json.version, 2, "export v2");
-    ok(exp7.json.reports.length >= 3, "export includes SLA reports");
+    ok(JSON.parse(exp7.json.state[0].payload)._sla_mask !== undefined, "export includes SLA mask in state (no per-minute reports rows)");
     ok(exp7.json.events.length > 0, "export includes events");
     ok(exp7.json.sent_alerts.length > 0, "export includes alert dedup state");
     ok(exp7.json.state.length === 1, "export includes server state");
@@ -454,7 +455,7 @@ async function main() {
     const { auth: auth8 } = await setupAdmin(env8, "temp!pass");
     const imp8 = await req(env8, "/api/settings/import", { method: "POST", headers: auth8, body: exp7.json, now: T0 + 1080 });
     eq(imp8.json.ok, true, "full export imports");
-    ok(imp8.json.reports >= 3 && imp8.json.events > 0 && imp8.json.sent_alerts > 0, "import restores reports/events/dedup counts");
+    ok(imp8.json.events > 0 && imp8.json.sent_alerts > 0, "import restores events/dedup counts (SLA mask rides in state)");
     eq(imp8.json.login_preserved, true, "full export import preserves existing login");
     const login8 = await req(env8, "/login", { method: "POST", body: { username: "admin", password: "temp!pass" } });
     eq(login8.status, 200, "preserved password logs in after full import");
@@ -599,7 +600,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261218.15", "single VERSION constant is v20261218.15");
+    eq(VERSION, "v20261219.1", "single VERSION constant is v20261219.1");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -872,6 +873,69 @@ async function main() {
     eq(lightBgColor("junk"), "#eef1f4", "invalid bg defaults");
     ok(themeSnippet("#0a1e5e").includes("--panel-bg:#eef1f4"), "dark stored bg never reaches light page");
     ok(setT.text.includes('id="theme_dark"') && setT.text.includes("深色模式") && setT.text.includes("手动切换只是临时的"), "settings has Apple dark-mode switch with temporary note");
+  }
+
+  // --- D1 quota guard: density clamp + estimates + settings UI ---
+  {
+    for (const mode of ["fine", "balanced", "save"]) {
+      for (const n of [3, 10, 12, 20, 30]) {
+        const q = computeQuota({ quota_mode: mode, quota_count_mode: "manual", quota_manual_count: n }, 3);
+        ok(q.within_budget && q.estimate.requests <= QUOTA_BUDGETS.requests &&
+           q.estimate.reads <= QUOTA_BUDGETS.reads && q.estimate.writes <= QUOTA_BUDGETS.writes,
+           `quota ${mode} ${n}台 within budgets (hist ${q.history_interval_min}min home ${q.home_refresh_sec}s detail ${q.detail_refresh_sec}s req ${q.estimate.requests} read ${q.estimate.reads} write ${q.estimate.writes})`);
+        eq(q.effective_count, Math.max(3, n), `quota ${mode} ${n}台 effective count`);
+      }
+    }
+    const q3 = computeQuota({}, 3);
+    eq(q3.history_interval_min, 1, "quota default 3台 history every minute (mockup)");
+    eq(q3.home_refresh_sec, 15, "quota default 3台 home refresh 15s (mockup)");
+    eq(q3.detail_refresh_sec, 60, "quota default 3台 detail recompute 1min (mockup)");
+    eq(q3.actual_count, 3, "quota actual count display");
+    const qUnder = computeQuota({ quota_count_mode: "manual", quota_manual_count: 1 }, 20);
+    eq(qUnder.effective_count, 20, "manual count below actual never under-counts");
+    const qClamp = computeQuota({ quota_mode: "bogus", quota_count_mode: "manual", quota_manual_count: 999 }, 3);
+    eq(qClamp.manual_count, 30, "manual count clamped to 30");
+    eq(qClamp.mode, "balanced", "bogus mode falls back to balanced");
+    ok(estimateQuota(30, 1, 15, 60).writes > QUOTA_BUDGETS.writes, "30台 1min density would bust write budget (clamp is load-bearing)");
+    // settings UI exactly mockup controls
+    ok(SETTINGS_HTML.includes("服务器台数（自动 = 面板自己数；手动 = 拖滑条定台数）") &&
+       SETTINGS_HTML.includes('id="q_slider"') && SETTINGS_HTML.includes('min="1" max="30"') &&
+       SETTINGS_HTML.includes("手动滑条") && SETTINGS_HTML.includes("当前实际台数") &&
+       SETTINGS_HTML.includes("按多少台算密度") && SETTINGS_HTML.includes("历史数据密度") &&
+       SETTINGS_HTML.includes("精细") && SETTINGS_HTML.includes("均衡") && SETTINGS_HTML.includes("省额度") &&
+       SETTINGS_HTML.includes("每分钟一次（不变）"), "settings quota card matches mockup + modes");
+    // API: preview does not save, save persists, density applies to history writes
+    const envQ = makeEnv();
+    const { auth: authQ } = await setupAdmin(envQ, "QuotaPass1!");
+    const cQ = await req(envQ, "/api/settings/servers", { method: "POST", headers: authQ, body: { id: "q1", name: "Q1" } });
+    const tokQ = cQ.json.server.token;
+    const prev = await req(envQ, "/api/settings/quota", { method: "POST", headers: authQ, body: { mode: "save", count_mode: "manual", manual_count: 30, preview: true } });
+    eq(prev.json.quota.effective_count, 30, "quota preview manual 30");
+    const afterPrev = await req(envQ, "/api/settings", { headers: authQ });
+    eq(afterPrev.json.quota.count_mode, "auto", "quota preview does not save");
+    eq(afterPrev.json.quota.actual_count, 1, "settings quota actual count");
+    const saveQ = await req(envQ, "/api/settings/quota", { method: "POST", headers: authQ, body: { mode: "save", count_mode: "manual", manual_count: 30 } });
+    ok(saveQ.json.quota.history_interval_min >= 2, "quota save 30台 save-mode sparsens history");
+    const histInterval = saveQ.json.quota.history_interval_min;
+    await req(envQ, "/api/report", { method: "POST", headers: { "X-Token": tokQ }, body: agentPayload() });
+    await req(envQ, "/api/report", { method: "POST", headers: { "X-Token": tokQ }, now: T0 + 60, body: agentPayload({ rx_total: 1001000000, tx_total: 2001000000 }) });
+    await req(envQ, "/api/report", { method: "POST", headers: { "X-Token": tokQ }, now: T0 + 120, body: agentPayload({ rx_total: 1002000000, tx_total: 2002000000 }) });
+    const histRows = envQ.DB.db.prepare("SELECT COUNT(*) AS c FROM history WHERE server_id='q1'").get().c;
+    eq(histRows, 1, `history density applied (interval ${histInterval}min, 3 reports -> 1 row)`);
+    const reportRows = envQ.DB.db.prepare("SELECT COUNT(*) AS c FROM reports").get().c;
+    eq(reportRows, 0, "no per-minute reports rows written (SLA mask instead)");
+    const stQ = await req(envQ, "/api/state", { headers: authQ, now: T0 + 120 });
+    ok(stQ.json.servers[0].sla_pct > 0, "SLA pct from mask");
+    eq(stQ.json.servers[0].monthly.used, 2000000, "monthly pending delta exact before flush");
+    eq(stQ.json.quota.effective_count, 30, "state carries quota for refresh intervals");
+    // detail cache: second call within TTL returns same object data even after new history row
+    const h1 = await req(envQ, "/api/history?id=q1&range=24h", { headers: authQ, now: T0 + 120 });
+    envQ.DB.db.prepare("INSERT OR IGNORE INTO history (server_id, ts, cpu_pct) VALUES ('q1', ?, 99)").run(T0 + 180);
+    const h2 = await req(envQ, "/api/history?id=q1&range=24h", { headers: authQ, now: T0 + 180 });
+    eq(h2.json.stats.samples, h1.json.stats.samples, "detail served from cache within TTL (no rescan)");
+    // token index column populated
+    const tokRow = envQ.DB.db.prepare("SELECT token FROM servers WHERE id='q1'").get();
+    eq(tokRow.token, tokQ, "servers.token column populated for indexed lookup");
   }
 console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

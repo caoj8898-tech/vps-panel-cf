@@ -11,8 +11,10 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS servers (
   id TEXT PRIMARY KEY,
   sort INTEGER NOT NULL DEFAULT 0,
-  data TEXT NOT NULL
+  data TEXT NOT NULL,
+  token TEXT NOT NULL DEFAULT ''
 );
+CREATE INDEX IF NOT EXISTS idx_servers_token ON servers (token);
 CREATE TABLE IF NOT EXISTS state (
   server_id TEXT PRIMARY KEY,
   last_ts INTEGER NOT NULL DEFAULT 0,
@@ -89,3 +91,4 @@ CREATE TABLE IF NOT EXISTS events (
   text TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_events_ts ON events (ts);
+CREATE INDEX IF NOT EXISTS idx_pairing_first ON pairing (first_ts);

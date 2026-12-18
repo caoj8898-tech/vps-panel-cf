@@ -39,6 +39,17 @@ a{color:#2563eb;text-decoration:none}.backbtn{font-size:20px;font-weight:400;pad
 .srv{border:1px solid #e3eaf0;border-radius:12px;padding:12px;margin:10px 0}
 .srv summary{cursor:pointer;font-weight:700}
 small{color:#8a97a5}code{word-break:break-all}
+.seg{display:flex;background:#eef1f4;border-radius:12px;padding:3px;margin:10px 0}
+.seg button{flex:1;margin:0;background:transparent;color:#2b3440;border-radius:9px;padding:9px 4px;font-size:15px}
+.seg button.on{background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.14);font-weight:700}
+.qnum{font-size:44px;font-weight:800;line-height:1.1}.qnum small{font-size:16px;font-weight:400}
+.qnum.grey{color:#a7b0ba}
+input[type=range]{-webkit-appearance:none;appearance:none;height:6px;border-radius:3px;background:linear-gradient(to right,#7ee2a0 var(--fill,31%),#e3e8ee var(--fill,31%));padding:0;border:0}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:34px;height:24px;border-radius:12px;background:#fff;box-shadow:0 1px 5px rgba(0,0,0,.25);cursor:pointer}
+input[type=range]:disabled{opacity:.55}
+.qticks{display:flex;justify-content:space-between;color:#a7b0ba;font-size:13px;margin:2px 2px 6px}
+.qrow{display:flex;justify-content:space-between;gap:12px;padding:9px 0;font-size:15px}
+.qrow b{white-space:nowrap}
 @media(prefers-color-scheme:dark){#install_card{background:#16233a!important;border-color:#2c4a7c!important}body{background:#000;color:#e5e5ea}.card{background:#1c1c1e;border-color:#38383a}input,select,textarea{background:#2c2c2e;border-color:#38383a;color:#fff}label{color:#aeaeb2}button.ghost{background:#1c1c1e}.srv{border-color:#38383a}}
 </style></head><body__BG_STYLE__><div class="wrap">
 <h1><a class="backbtn" href="/">‹ 返回</a> 设置</h1><div class="msg" id="msg"></div><div id="toast" role="status"></div>
@@ -67,6 +78,27 @@ small{color:#8a97a5}code{word-break:break-all}
 <small id="install_wait">装完后回到本页最上面「待绑定的 Agent」，核对主机名和 IP 是刚装的那台，选档案批准绑定，约 1 分钟上线。申请 30 分钟没批准会自动过期，Agent 会重新申请。</small>
 </div>
 <small>排序：在首页点「排序」拖动卡片即可，松手自动保存。</small></div>
+
+<div class="card"><h2>额度与数据密度</h2>
+<div>服务器台数（自动 = 面板自己数；手动 = 拖滑条定台数）</div>
+<div class="seg" id="q_count_seg"><button id="q_auto" onclick="setQuotaCountMode('auto')">自动</button><button id="q_manual" onclick="setQuotaCountMode('manual')">手动滑条</button></div>
+<div class="qnum" id="q_num">10 <small>台</small></div>
+<input type="range" id="q_slider" min="1" max="30" step="1" value="10" oninput="quotaSlider(this.value)">
+<div class="qticks"><span>1</span><span>5</span><span>10</span><span>15</span><span>20</span><span>25</span><span>30</span></div>
+<div class="qrow"><span>当前实际台数</span><b id="q_actual">- 台</b></div>
+<div class="qrow"><span>按多少台算密度</span><b id="q_effective">-</b></div>
+<div class="qrow"><span>历史数据密度</span><b id="q_hist">-</b></div>
+<div class="qrow"><span>首页刷新</span><b id="q_home">-</b></div>
+<div class="qrow"><span>详情 / 对比重算</span><b id="q_detail">-</b></div>
+<div class="qrow"><span>上报频率</span><b>每分钟一次（不变）</b></div>
+<div style="margin-top:8px">密度模式</div>
+<div class="seg" id="q_mode_seg"><button id="q_mode_fine" onclick="setQuotaMode('fine')">精细</button><button id="q_mode_balanced" onclick="setQuotaMode('balanced')">均衡</button><button id="q_mode_save" onclick="setQuotaMode('save')">省额度</button></div>
+<div class="qrow"><span>预计每天请求</span><b id="q_est_req">-</b></div>
+<div class="qrow"><span>预计每天读行</span><b id="q_est_read">-</b></div>
+<div class="qrow"><span>预计每天写行</span><b id="q_est_write">-</b></div>
+<button onclick="saveQuota()">保存额度设置</button>
+<div class="msg" id="quota_msg"></div>
+<small>不管怎么选，后台都会把密度压在免费额度内（给账号里其他项目留了余量）；手动台数比实际少时按实际台数算，不会超。预计按首页每天看 4 小时、详情/对比看 1 小时估算。</small></div>
 
 <div class="card"><h2>外观</h2><div class="grid">
 <div><label>面板标题</label><input id="s_title"></div>
@@ -129,7 +161,7 @@ async function load(){
  document.getElementById("a_tg_chat").value=(a.telegram||{}).chat_id||"";
  document.getElementById("a_sckey").value=a.serverchan_sendkey||"";
  document.getElementById("a_webhook").value=a.webhook_url||"";
- renderPairing();renderServers();
+ renderPairing();renderServers();renderQuota(DATA.quota);
 }
 var lastCreatedId="";
 function pairTime(ts){if(!ts)return "";var d=new Date((Number(ts)+8*3600)*1000),p2=function(n){return String(n).padStart(2,"0");};return "申请于 "+p2(d.getUTCMonth()+1)+"-"+p2(d.getUTCDate())+" "+p2(d.getUTCHours())+":"+p2(d.getUTCMinutes())+"（北京时间）";}
@@ -199,6 +231,56 @@ async function createServer(){try{var d=await post("/api/settings/servers",{id:v
 async function saveServer(id){try{var body={name:v("f_name_"+id),country:v("f_country_"+id),quota_gb:Number(v("f_quota_"+id)||0),net_mode:v("f_mode_"+id),reset_day:Number(v("f_reset_"+id)||1),period_tz:v("f_tz_"+id),expire_date:v("f_expire_"+id),created_manual:v("f_created_"+id),show_alive:c("f_alive_"+id),throttle:{enabled:c("f_then_"+id),pct:Number(v("f_thpct_"+id)||80),mbps:Number(v("f_thmbps_"+id)||5)},cutoff:{enabled:c("f_coen_"+id),pct:Number(v("f_copct_"+id)||95)}};var off=v("f_offset_"+id);if(off!=="")body.used_offset_gb=Number(off);await api("/api/settings/servers/"+encodeURIComponent(id),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});msg("已保存 "+id);load();}catch(e){msg(e.message,1);}}
 async function rotateToken(id){if(!confirm("换 Token 后旧 Token 立即失效，Agent 要重新绑定或改配置。确定？"))return;try{await api("/api/settings/servers/"+encodeURIComponent(id),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({rotate_token:true})});msg("Token 已更换");load();}catch(e){msg(e.message,1);}}
 async function deleteServer(id){if(!confirm("删除服务器 "+id+"？它的历史数据也会删。"))return;try{await api("/api/settings/servers/"+encodeURIComponent(id),{method:"DELETE"});msg("已删除 "+id);load();}catch(e){msg(e.message,1);}}
+
+var quotaSel={mode:"balanced",count_mode:"auto",manual_count:10};
+var quotaTimer=null;
+function fmtWan(n){return n>=10000?(Math.round(n/1000)/10)+" 万":String(n);}
+function renderQuota(q){
+ if(!q)return;
+ quotaSel={mode:q.mode,count_mode:q.count_mode,manual_count:q.manual_count};
+ document.getElementById("q_auto").className=q.count_mode==="auto"?"on":"";
+ document.getElementById("q_manual").className=q.count_mode==="manual"?"on":"";
+ ["fine","balanced","save"].forEach(function(m){document.getElementById("q_mode_"+m).className=q.mode===m?"on":"";});
+ var slider=document.getElementById("q_slider");
+ slider.value=q.manual_count;
+ slider.disabled=q.count_mode==="auto";
+ slider.style.setProperty("--fill",((q.manual_count-1)/29*100)+"%");
+ var num=document.getElementById("q_num");
+ num.innerHTML=q.manual_count+" <small>台</small>";
+ num.className="qnum"+(q.count_mode==="auto"?" grey":"");
+ document.getElementById("q_actual").textContent=q.actual_count+" 台";
+ document.getElementById("q_effective").textContent=q.effective_count+" 台（"+(q.count_mode==="auto"?"自动":"手动")+"）";
+ document.getElementById("q_hist").textContent=q.history_interval_min<=1?"每分钟一条":"每 "+q.history_interval_min+" 分钟一条";
+ document.getElementById("q_home").textContent="每 "+q.home_refresh_sec+" 秒";
+ document.getElementById("q_detail").textContent=q.detail_refresh_sec<=60?"每分钟":"每 "+Math.round(q.detail_refresh_sec/60)+" 分钟";
+ document.getElementById("q_est_req").textContent=fmtWan(q.estimate.requests)+" / "+fmtWan(q.budgets.requests);
+ document.getElementById("q_est_read").textContent=fmtWan(q.estimate.reads)+" / "+fmtWan(q.budgets.reads);
+ document.getElementById("q_est_write").textContent=fmtWan(q.estimate.writes)+" / "+fmtWan(q.budgets.writes);
+}
+function quotaPreview(){
+ clearTimeout(quotaTimer);
+ quotaTimer=setTimeout(async function(){
+  try{var d=await post("/api/settings/quota",{mode:quotaSel.mode,count_mode:quotaSel.count_mode,manual_count:quotaSel.manual_count,preview:true});renderQuota(d.quota);}
+  catch(e){msg(e.message,1);}
+ },200);
+}
+function setQuotaCountMode(m){quotaSel.count_mode=m;quotaPreview();}
+function setQuotaMode(m){quotaSel.mode=m;quotaPreview();}
+function quotaSlider(v){
+ quotaSel.manual_count=Number(v);
+ var num=document.getElementById("q_num");
+ num.innerHTML=v+" <small>台</small>";num.className="qnum";
+ document.getElementById("q_slider").style.setProperty("--fill",((Number(v)-1)/29*100)+"%");
+ quotaPreview();
+}
+async function saveQuota(){
+ try{
+  var d=await post("/api/settings/quota",{mode:quotaSel.mode,count_mode:quotaSel.count_mode,manual_count:quotaSel.manual_count});
+  renderQuota(d.quota);
+  var m=document.getElementById("quota_msg");if(m){m.textContent="额度设置已保存，密度已按 "+d.quota.effective_count+" 台计算";m.className="msg";}
+  msg("额度设置已保存");
+ }catch(e){msg(e.message,1);}
+}
 async function saveAlerts(){try{await post("/api/settings/alerts",{enabled:c("a_enabled"),offline_minutes:Number(v("a_offline")||5),traffic_thresholds:v("a_thresholds").split(",").map(function(x){return Number(x.trim());}).filter(function(x){return x>0;}),telegram:{bot_token:v("a_tg_token").trim(),chat_id:v("a_tg_chat").trim()},serverchan_sendkey:v("a_sckey").trim(),webhook_url:v("a_webhook").trim()});msg("告警设置已保存");}catch(e){msg(e.message,1);}}
 async function testAlerts(){try{msg("正在发送测试推送…");var d=await post("/api/settings/alerts/test",{});if(d.error)throw new Error(d.error);msg("测试推送已发送："+(d.channels.join("、")||"没有配置任何通道"));}catch(e){msg("测试推送失败："+e.message,1);}}
 function effBg(c){var m=/^#([0-9a-fA-F]{6})$/.exec(c||"");if(!m)return"#eef1f4";var n=parseInt(m[1],16);function lin(x){x/=255;return x<=0.03928?x/12.92:Math.pow((x+0.055)/1.055,2.4);}var lum=0.2126*lin(n>>16&255)+0.7152*lin(n>>8&255)+0.0722*lin(n&255);return lum>0.3?c:"#eef1f4";}

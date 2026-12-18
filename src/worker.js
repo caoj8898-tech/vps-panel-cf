@@ -21,6 +21,7 @@ import { SETTINGS_HTML, SETUP_HTML } from "./settings-ui.js";
 import { AGENT_SH } from "./agent-sh.js";
 import { VERSION } from "./version.js";
 import { themeSnippet, lightBgColor } from "./theme.js";
+import { computeQuota, normalizeQuotaSettings } from "./quota.js";
 import { ICON_512_B64, ICON_192_B64, APPLE_TOUCH_ICON_B64, FAVICON_B64 } from "./icons.js";
 export { VERSION };
 
@@ -305,8 +306,12 @@ echo "批准后约 1 分钟开始上报；申请 30 分钟没批准会自动过�
 }
 
 // ---------- D1 access ----------
-async function getSettings(db) {
-  const { results } = await db.prepare("SELECT k, v FROM settings").all();
+async function getSettings(db, keys = null) {
+  const sql = keys && keys.length
+    ? `SELECT k, v FROM settings WHERE k IN (${keys.map(() => "?").join(",")})`
+    : "SELECT k, v FROM settings";
+  const stmt = db.prepare(sql);
+  const { results } = await (keys && keys.length ? stmt.bind(...keys) : stmt).all();
   const out = {};
   for (const r of results || []) out[r.k] = r.v;
   return out;
@@ -319,13 +324,21 @@ async function getServers(db) {
   const { results } = await db.prepare("SELECT id, sort, data FROM servers ORDER BY sort, id").all();
   return (results || []).map((r) => { try { return JSON.parse(r.data); } catch { return { id: r.id }; } });
 }
+async function getServerByToken(db, token) {
+  if (!token) return null;
+  const row = await db.prepare(
+    "SELECT data, (SELECT COUNT(*) FROM servers) AS total FROM servers WHERE token = ?")
+    .bind(token).first();
+  if (!row) return null;
+  try { return { srv: JSON.parse(row.data), total: num(row.total) }; } catch { return null; }
+}
 async function saveServer(db, srv, sort) {
   if (sort === undefined) {
     const row = await db.prepare("SELECT sort FROM servers WHERE id = ?").bind(srv.id).first();
     sort = row ? row.sort : 0;
   }
-  await db.prepare("INSERT INTO servers (id, sort, data) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET sort = excluded.sort, data = excluded.data")
-    .bind(srv.id, sort, JSON.stringify(srv)).run();
+  await db.prepare("INSERT INTO servers (id, sort, data, token) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET sort = excluded.sort, data = excluded.data, token = excluded.token")
+    .bind(srv.id, sort, JSON.stringify(srv), String(srv.token || "")).run();
 }
 async function addEvent(db, serverId, kind, text, nowSec) {
   try {
@@ -501,34 +514,46 @@ function pageWithTitle(tpl, settings, extra = {}) {
 }
 
 // ---------- server view / state ----------
-async function slaFor(db, nowSec) {
-  // 48 half-hour slots in last 24h; SQL-side slot grouping keeps row reads low.
+// SLA 24h: 48 half-hour slots kept as a bitmask in the state payload
+// (_sla_mask/_sla_epoch/_sla_first, updated on each report), so the home
+// page never scans the reports table. Legacy panels without a mask fall
+// back to one bounded (ts >= now-24h, indexed) reports query until the
+// next report persists the mask.
+function slaFromMask(mask, epoch, first, nowSec, hasLast) {
+  if (!hasLast) return { pct: 0, blocks: Array(48).fill(null) };
+  const from = nowSec - 24 * 3600;
+  const curSlot = Math.floor(nowSec / 1800);
+  let start = from;
+  if (first && first > start) start = first;
+  const blocks = [];
+  for (let i = 0; i < 48; i++) {
+    const slot = curSlot - 47 + i;
+    const slotTs = slot * 1800;
+    if (slotTs + 1800 <= start && slot < curSlot) { blocks.push(null); continue; }
+    const age = epoch - slot; // bit position relative to mask epoch
+    blocks.push(age >= 0 && age < 48 && (mask & (1n << BigInt(age))) !== 0n ? 1 : 0);
+  }
+  const valid = blocks.filter((b) => b !== null);
+  return { pct: valid.length ? Math.round(valid.reduce((a, b) => a + b, 0) / valid.length * 10000) / 100 : 0, blocks };
+}
+function slaMaskOf(payloadObj) {
+  try { return BigInt(payloadObj?._sla_mask || "0"); } catch { return 0n; }
+}
+async function legacySlaMasks(db, nowSec) {
+  // Only for state rows that predate the mask (imported old backups).
   const from = nowSec - 24 * 3600;
   const { results } = await db.prepare(
-    "SELECT server_id, CAST((ts - ?) / 1800 AS INTEGER) AS slot, MIN(ts) AS first_ts FROM reports WHERE ts >= ? GROUP BY server_id, slot")
-    .bind(from, from).all();
-  const byServer = {};
+    "SELECT server_id, CAST(ts / 1800 AS INTEGER) AS slot, MIN(ts) AS first_ts FROM reports WHERE ts >= ? GROUP BY server_id, slot")
+    .bind(from).all();
+  const curSlot = Math.floor(nowSec / 1800);
+  const out = {};
   for (const r of results || []) {
-    const e = byServer[r.server_id] ||= { slots: new Set(), first: null };
-    if (r.slot >= 0 && r.slot < 48) e.slots.add(r.slot);
+    const e = out[r.server_id] ||= { mask: 0n, first: null };
+    const age = curSlot - num(r.slot);
+    if (age >= 0 && age < 48) e.mask |= 1n << BigInt(age);
     if (e.first === null || r.first_ts < e.first) e.first = r.first_ts;
   }
-  const firsts = await db.prepare("SELECT server_id, MIN(ts) AS first_ts FROM reports GROUP BY server_id").all();
-  for (const r of firsts.results || []) {
-    const e = byServer[r.server_id] ||= { slots: new Set(), first: null };
-    e.first = r.first_ts;
-  }
-  return (serverId, hasLast) => {
-    if (!hasLast) return { pct: 0, blocks: Array(48).fill(null) };
-    const e = byServer[serverId] || { slots: new Set(), first: null };
-    let start = from;
-    if (e.first && e.first > start) start = e.first;
-    const baseSlot = Math.trunc((start - from) / 1800);
-    const blocks = [];
-    for (let i = 0; i < 48; i++) blocks.push(i < baseSlot ? null : (e.slots.has(i) ? 1 : 0));
-    const valid = blocks.filter((b) => b !== null);
-    return { pct: valid.length ? Math.round(valid.reduce((a, b) => a + b, 0) / valid.length * 10000) / 100 : 0, blocks };
-  };
+  return out;
 }
 export function serverView(srv, st, monthly, sla, nowSec, idx, latestSha = "") {
   const p = st?.payloadObj || {};
@@ -564,145 +589,201 @@ export function serverView(srv, st, monthly, sla, nowSec, idx, latestSha = "") {
     agent_sha: p.agent_sha || "", agent_latest_sha: latestSha,
   };
 }
-async function statePayload(db, nowSec) {
+async function statePayload(db, settings, nowSec) {
   const servers = await getServers(db);
+  const quota = computeQuota(settings, servers.length);
   const stateRows = (await db.prepare("SELECT * FROM state").all()).results || [];
   const states = {};
+  let needLegacySla = false;
   for (const r of stateRows) {
     try { r.payloadObj = JSON.parse(r.payload || "{}"); } catch { r.payloadObj = {}; }
     try { r.sparkArr = JSON.parse(r.spark || "[]"); } catch { r.sparkArr = []; }
+    if (r.payloadObj._sla_mask === undefined && num(r.last_ts)) needLegacySla = true;
     states[r.server_id] = r;
   }
+  const legacy = needLegacySla ? await legacySlaMasks(db, nowSec) : {};
   const monthlyRows = (await db.prepare("SELECT server_id, period, rx_bytes, tx_bytes FROM monthly WHERE period >= ?")
     .bind(beijingDateStr(nowSec - 70 * 86400)).all()).results || [];
   const monthly = {};
-  for (const r of monthlyRows) monthly[`${r.server_id}|${r.period}`] = { rx: r.rx_bytes, tx: r.tx_bytes };
-  const sla = await slaFor(db, nowSec);
+  for (const r of monthlyRows) monthly[`${r.server_id}|${r.period}`] = { rx: num(r.rx_bytes), tx: num(r.tx_bytes) };
+  // Unflushed monthly deltas live in the state payload; fold them in so
+  // the card total is exact even between 10-minute flushes.
+  for (const srv of servers) {
+    const po = states[srv.id]?.payloadObj;
+    if (!po || !po._pend_period) continue;
+    const key = `${srv.id}|${po._pend_period}`;
+    const m = monthly[key] ||= { rx: 0, tx: 0 };
+    m.rx += num(po._pend_rx); m.tx += num(po._pend_tx);
+  }
   const latestSha = await agentSha();
-  const views = servers.map((srv, i) => serverView(srv, states[srv.id], monthly, sla(srv.id, !!states[srv.id]?.last_ts), nowSec, i, latestSha));
+  const views = servers.map((srv, i) => {
+    const st = states[srv.id];
+    const po = st?.payloadObj || {};
+    const sla = po._sla_mask !== undefined
+      ? slaFromMask(slaMaskOf(po), num(po._sla_epoch), num(po._sla_first), nowSec, !!st?.last_ts)
+      : slaFromMask(legacy[srv.id]?.mask || 0n, Math.floor(nowSec / 1800), legacy[srv.id]?.first || 0, nowSec, !!st?.last_ts);
+    return serverView(srv, st, monthly, sla, nowSec, i, latestSha);
+  });
   const events = ((await db.prepare("SELECT ts, server_id, kind, text FROM events ORDER BY ts DESC, id DESC LIMIT 30").all()).results || []);
-  await prunePairing(db, nowSec);
-  const pairing = ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts").all()).results || []);
-  return { servers: views, events, pairing };
+  const pairing = ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts LIMIT 50").all()).results || []);
+  return { servers: views, events, pairing, quota };
 }
 
 // ---------- history / compare ----------
-async function historyBuckets(db, serverId, fromTs, bucket) {
-  const sel = HIST_COLS.map((c) => `AVG(${c}) AS ${c}_avg, MAX(${c}) AS ${c}_max`).join(", ");
-  const { results } = await db.prepare(
-    `SELECT CAST(ts / ? AS INTEGER) * ? AS b, ${sel} FROM history WHERE server_id = ? AND ts >= ? GROUP BY b ORDER BY b`)
-    .bind(bucket, bucket, serverId, fromTs).all();
-  return results || [];
+// Detail/compare: ONE indexed history scan per recompute (bucket sums in
+// SQL, series+stats derived from the same rows), cached in-isolate.
+// Cache TTL = detail refresh interval, x10 for 7d and x60 for 30d, so a
+// long-range compare left open cannot rescan tens of thousands of rows
+// every minute.
+const histCache = new Map();
+function cachedHist(key, ttlSec, nowSec, build) {
+  const hit = histCache.get(key);
+  if (hit && nowSec - hit.at < ttlSec) return Promise.resolve(hit.data);
+  return build().then((data) => {
+    if (histCache.size > 64) histCache.clear();
+    histCache.set(key, { at: nowSec, data });
+    return data;
+  });
 }
-function seriesOf(buckets, col) { return buckets.map((b) => [b.b, round2(b[`${col}_avg`]), round2(b[`${col}_max`])]); }
-function lossValue(r) {
-  const vals = [r.loss1, r.loss2, r.loss3].filter((v) => v !== null && v !== undefined);
-  return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+const LOSS_EXPR = `(CASE WHEN loss1 IS NULL AND loss2 IS NULL AND loss3 IS NULL THEN NULL
+  ELSE (COALESCE(loss1,0)+COALESCE(loss2,0)+COALESCE(loss3,0)) /
+       ((loss1 IS NOT NULL)+(loss2 IS NOT NULL)+(loss3 IS NOT NULL)) END)`;
+const EVENING = `CAST((ts + 28800) / 3600 AS INTEGER) % 24 >= 20 AND CAST((ts + 28800) / 3600 AS INTEGER) % 24 < 23`;
+function aggSel(expr, alias) {
+  return `SUM(${expr}) AS ${alias}_sum, COUNT(${expr}) AS ${alias}_cnt, MAX(${expr}) AS ${alias}_max,
+    SUM(CASE WHEN ${EVENING} THEN ${expr} END) AS ${alias}_esum,
+    COUNT(CASE WHEN ${EVENING} THEN ${expr} END) AS ${alias}_ecnt`;
 }
-async function lossRows(db, serverId, fromTs) {
-  return ((await db.prepare("SELECT ts, loss1, loss2, loss3 FROM history WHERE server_id = ? AND ts >= ? ORDER BY ts")
-    .bind(serverId, fromTs).all()).results || []);
+function avgOf(sum, cnt) { return cnt ? round2(sum / cnt) : null; }
+function seriesFrom(buckets, alias) {
+  return buckets.filter((b) => b[`${alias}_cnt`] > 0)
+    .map((b) => [b.b, avgOf(b[`${alias}_sum`], b[`${alias}_cnt`]), round2(b[`${alias}_max`])]);
 }
-async function lossBuckets(db, serverId, fromTs, bucket) {
-  const agg = new Map();
-  for (const r of await lossRows(db, serverId, fromTs)) {
-    const v = lossValue(r);
-    if (v === null) continue;
-    const b = Math.floor(r.ts / bucket) * bucket;
-    const a = agg.get(b) || { sum: 0, n: 0, max: null };
-    a.sum += v; a.n++; a.max = a.max === null || v > a.max ? v : a.max;
-    agg.set(b, a);
+function statsFrom(buckets, alias) {
+  let sum = 0, cnt = 0, esum = 0, ecnt = 0, peak = null;
+  for (const b of buckets) {
+    sum += num(b[`${alias}_sum`]); cnt += num(b[`${alias}_cnt`]);
+    esum += num(b[`${alias}_esum`]); ecnt += num(b[`${alias}_ecnt`]);
+    if (b[`${alias}_max`] !== null && b[`${alias}_max`] !== undefined &&
+        (peak === null || b[`${alias}_max`] > peak)) peak = b[`${alias}_max`];
   }
-  return [...agg.keys()].sort((a, b) => a - b).map((b) => { const a = agg.get(b); return [b, round2(a.sum / a.n), round2(a.max)]; });
+  return { evening: avgOf(esum, ecnt), day: avgOf(sum, cnt), peak: round2(peak) };
 }
-async function metricStats(db, serverId, col, fromTs) {
-  // Evening peak = Beijing 20:00-23:00, explicit UTC+8 (same as old panel).
-  const row = await db.prepare(
-    `SELECT AVG(${col}) AS day_avg, MAX(${col}) AS peak,
-     AVG(CASE WHEN CAST((ts + 28800) / 3600 AS INTEGER) % 24 >= 20 AND CAST((ts + 28800) / 3600 AS INTEGER) % 24 < 23 THEN ${col} END) AS evening
-     FROM history WHERE server_id = ? AND ts >= ?`).bind(serverId, fromTs).first();
-  return { evening: row?.evening ?? null, day: row?.day_avg ?? null, peak: row?.peak ?? null };
-}
-async function lossStats(db, serverId, fromTs) {
-  const all = [], evening = [];
-  let peak = null;
-  for (const r of await lossRows(db, serverId, fromTs)) {
-    const v = lossValue(r);
-    if (v === null) continue;
-    all.push(v);
-    if (peak === null || v > peak) peak = v;
-    const h = Math.floor((r.ts + 28800) / 3600) % 24;
-    if (h >= 20 && h < 23) evening.push(v);
-  }
-  const avg = (a) => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
-  return { evening: avg(evening), day: avg(all), peak };
-}
-async function historyApi(db, servers, serverId, rangeKey, nowSec) {
+async function historyApi(db, servers, serverId, rangeKey, nowSec, quota) {
   if (!HIST_RANGES[rangeKey]) rangeKey = "24h";
   const [span, bucket] = HIST_RANGES[rangeKey];
-  const fromTs = nowSec - span;
   const idx = servers.findIndex((s) => s.id === serverId);
   if (idx < 0) return null;
   const srv = servers[idx];
-  const buckets = await historyBuckets(db, serverId, fromTs, bucket);
-  const row = await db.prepare(
-    "SELECT COUNT(*) AS cnt, MIN(ts) AS first_ts, AVG(cpu_pct) AS cpu_avg, MAX(cpu_pct) AS cpu_peak, MAX(tx_speed) AS tx_peak, AVG(ping1) AS ping1_avg, AVG(ping3) AS ping3_avg FROM history WHERE server_id = ? AND ts >= ?")
-    .bind(serverId, fromTs).first();
-  let onlinePct = null;
-  if (row?.cnt && row?.first_ts) {
-    const spanMin = Math.max(1, (nowSec - Math.max(fromTs, row.first_ts)) / 60);
-    onlinePct = Math.min(100, row.cnt / spanMin * 100);
-  }
-  const loss = await lossStats(db, serverId, fromTs);
-  return {
-    id: serverId, name: srv.name || serverId, color: SERVER_COLORS[idx % SERVER_COLORS.length],
-    os: srv.os || "", arch: srv.arch || "", virt: srv.virt || "",
-    range: rangeKey, bucket, from: fromTs, to: nowSec,
-    series: {
-      cpu: seriesOf(buckets, "cpu_pct"), mem: seriesOf(buckets, "mem_pct"),
-      rx: seriesOf(buckets, "rx_speed"), tx: seriesOf(buckets, "tx_speed"),
-      ping1: seriesOf(buckets, "ping1"), ping2: seriesOf(buckets, "ping2"), ping3: seriesOf(buckets, "ping3"),
-      loss: await lossBuckets(db, serverId, fromTs, bucket),
-    },
-    stats: {
-      online_pct: round2(onlinePct), cpu_avg: round2(row?.cpu_avg), cpu_peak: round2(row?.cpu_peak),
-      tx_peak: round2(row?.tx_peak), ping1_avg: round2(row?.ping1_avg), ping3_avg: round2(row?.ping3_avg),
-      loss_avg: round2(loss.day), samples: row?.cnt || 0,
-    },
-  };
+  const ttl = (quota?.detail_refresh_sec || 60) * (rangeKey === "30d" ? 60 : rangeKey === "7d" ? 10 : 1);
+  return cachedHist(`h|${serverId}|${rangeKey}`, ttl, nowSec, async () => {
+    const fromTs = nowSec - span;
+    const sel = [...HIST_COLS.map((c) => aggSel(c, c)), aggSel(LOSS_EXPR, "loss")].join(", ");
+    const buckets = ((await db.prepare(
+      `SELECT CAST(ts / ? AS INTEGER) * ? AS b, COUNT(*) AS cnt, MIN(ts) AS first_ts, ${sel}
+       FROM history WHERE server_id = ? AND ts >= ? GROUP BY b ORDER BY b`)
+      .bind(bucket, bucket, serverId, fromTs).all()).results || []);
+    const cnt = buckets.reduce((a, b) => a + num(b.cnt), 0);
+    const firstTs = buckets.length ? Math.min(...buckets.map((b) => num(b.first_ts))) : 0;
+    let onlinePct = null;
+    if (cnt && firstTs) {
+      const spanMin = Math.max(1, (nowSec - Math.max(fromTs, firstTs)) / 60);
+      onlinePct = Math.min(100, cnt * (quota?.history_interval_min || 1) / spanMin * 100);
+    }
+    const loss = statsFrom(buckets, "loss");
+    return {
+      id: serverId, name: srv.name || serverId, color: SERVER_COLORS[idx % SERVER_COLORS.length],
+      os: srv.os || "", arch: srv.arch || "", virt: srv.virt || "",
+      range: rangeKey, bucket, from: fromTs, to: nowSec, quota,
+      series: {
+        cpu: seriesFrom(buckets, "cpu_pct"), mem: seriesFrom(buckets, "mem_pct"),
+        rx: seriesFrom(buckets, "rx_speed"), tx: seriesFrom(buckets, "tx_speed"),
+        ping1: seriesFrom(buckets, "ping1"), ping2: seriesFrom(buckets, "ping2"), ping3: seriesFrom(buckets, "ping3"),
+        loss: seriesFrom(buckets, "loss"),
+      },
+      stats: {
+        online_pct: round2(onlinePct),
+        cpu_avg: statsFrom(buckets, "cpu_pct").day, cpu_peak: statsFrom(buckets, "cpu_pct").peak,
+        tx_peak: statsFrom(buckets, "tx_speed").peak,
+        ping1_avg: statsFrom(buckets, "ping1").day, ping3_avg: statsFrom(buckets, "ping3").day,
+        loss_avg: loss.day, samples: cnt,
+      },
+    };
+  });
 }
 const COMPARE_METRICS = { ping1: "ping1", ping2: "ping2", ping3: "ping3", cpu: "cpu_pct", tx_speed: "tx_speed", rx_speed: "rx_speed" };
-async function compareApi(db, servers, metric, rangeKey, nowSec) {
+async function compareApi(db, servers, metric, rangeKey, nowSec, quota) {
   if (metric !== "loss" && !COMPARE_METRICS[metric]) metric = "ping1";
   if (!HIST_RANGES[rangeKey]) rangeKey = "24h";
   const [span, bucket] = HIST_RANGES[rangeKey];
-  const fromTs = nowSec - span;
-  const out = [];
-  for (let i = 0; i < servers.length; i++) {
-    const srv = servers[i];
-    let series, stats;
-    if (metric === "loss") {
-      series = await lossBuckets(db, srv.id, fromTs, bucket);
-      stats = await lossStats(db, srv.id, fromTs);
-    } else {
-      series = seriesOf(await historyBuckets(db, srv.id, fromTs, bucket), COMPARE_METRICS[metric]);
-      stats = await metricStats(db, srv.id, COMPARE_METRICS[metric], fromTs);
-    }
-    out.push({
-      id: srv.id, name: srv.name || srv.id, color: SERVER_COLORS[i % SERVER_COLORS.length], series,
-      evening_avg: round2(stats.evening), day_avg: round2(stats.day), peak: round2(stats.peak),
+  const ttl = (quota?.detail_refresh_sec || 60) * (rangeKey === "30d" ? 60 : rangeKey === "7d" ? 10 : 1);
+  const idsKey = servers.map((s) => s.id).join(",");
+  return cachedHist(`c|${metric}|${rangeKey}|${idsKey}`, ttl, nowSec, async () => {
+    const fromTs = nowSec - span;
+    const expr = metric === "loss" ? LOSS_EXPR : COMPARE_METRICS[metric];
+    const rows = servers.length ? ((await db.prepare(
+      `SELECT server_id, CAST(ts / ? AS INTEGER) * ? AS b, ${aggSel(expr, "m")}
+       FROM history WHERE ts >= ? GROUP BY server_id, b ORDER BY server_id, b`)
+      .bind(bucket, bucket, fromTs).all()).results || []) : [];
+    const byServer = {};
+    for (const r of rows) (byServer[r.server_id] ||= []).push(r);
+    const out = servers.map((srv, i) => {
+      const buckets = byServer[srv.id] || [];
+      const stats = statsFrom(buckets, "m");
+      return {
+        id: srv.id, name: srv.name || srv.id, color: SERVER_COLORS[i % SERVER_COLORS.length],
+        series: seriesFrom(buckets, "m"),
+        evening_avg: stats.evening, day_avg: stats.day, peak: stats.peak,
+      };
     });
-  }
-  const ranking = [...out].sort((a, b) =>
-    (a.evening_avg === null) - (b.evening_avg === null) || (a.evening_avg ?? 0) - (b.evening_avg ?? 0)).map((s) => s.id);
-  return { metric, range: rangeKey, bucket, from: fromTs, to: nowSec, servers: out, ranking };
+    const ranking = [...out].sort((a, b) =>
+      (a.evening_avg === null) - (b.evening_avg === null) || (a.evening_avg ?? 0) - (b.evening_avg ?? 0)).map((s) => s.id);
+    return { metric, range: rangeKey, bucket, from: fromTs, to: nowSec, servers: out, ranking, quota };
+  });
 }
 
 // ---------- agent report ingestion ----------
-export async function handleReport(db, settings, srv, payload, nowSec, fetchFn = fetch) {
+export async function handleReport(db, settings, srv, payload, nowSec, fetchFn = fetch, actualCount = 1) {
+  const quota = computeQuota(settings, actualCount);
   const rx = Math.trunc(num(payload.rx_total)), tx = Math.trunc(num(payload.tx_total));
   const prev = await db.prepare("SELECT * FROM state WHERE server_id = ?").bind(srv.id).first();
   const hadLast = !!(prev && num(prev.last_ts));
+  let prevPayload = {};
+  try { prevPayload = JSON.parse(prev?.payload || "{}"); } catch { }
+  // Internal bookkeeping rides in the state payload (no extra rows):
+  // _pend_* unflushed monthly delta, _m_* monthly base cache,
+  // _sla_* 48-slot SLA bitmask. Agent-sent "_" keys are never trusted.
+  const internal = {};
+  for (const k of Object.keys(prevPayload)) if (k.startsWith("_")) internal[k] = prevPayload[k];
+  const cleanPayload = {};
+  for (const [k, v] of Object.entries(payload || {})) if (!k.startsWith("_")) cleanPayload[k] = v;
+
+  const pkey = periodKey(srv, nowSec);
+  let pendRx = num(internal._pend_rx), pendTx = num(internal._pend_tx);
+  let pendPeriod = String(internal._pend_period || "");
+  let baseRx = num(internal._m_rx), baseTx = num(internal._m_tx);
+  let basePeriod = String(internal._m_period || "");
+  const stmts = [];
+  const flushMonthly = async (period, frx, ftx) => {
+    if (!period || (!frx && !ftx)) return;
+    stmts.push(db.prepare(
+      "INSERT INTO monthly (server_id, period, rx_bytes, tx_bytes) VALUES (?, ?, ?, ?) ON CONFLICT(server_id, period) DO UPDATE SET rx_bytes = rx_bytes + excluded.rx_bytes, tx_bytes = tx_bytes + excluded.tx_bytes")
+      .bind(srv.id, period, frx, ftx));
+  };
+  // Period rollover: flush the old period's pending delta first.
+  if (pendPeriod && pendPeriod !== pkey) {
+    await flushMonthly(pendPeriod, pendRx, pendTx);
+    pendRx = 0; pendTx = 0; pendPeriod = pkey;
+  }
+  if (!pendPeriod) pendPeriod = pkey;
+  // Monthly base cache: one indexed read per period / after a flush,
+  // not one per report.
+  if (basePeriod !== pkey) {
+    const m = await db.prepare("SELECT rx_bytes, tx_bytes FROM monthly WHERE server_id = ? AND period = ?")
+      .bind(srv.id, pkey).first();
+    baseRx = num(m?.rx_bytes); baseTx = num(m?.tx_bytes); basePeriod = pkey;
+  }
+
   let rxSpeed = 0, txSpeed = 0;
   if (hadLast) {
     const dt = Math.max(1, nowSec - num(prev.last_ts));
@@ -710,9 +791,17 @@ export async function handleReport(db, settings, srv, payload, nowSec, fetchFn =
     if (drx < 0) drx = rx; // counter wrap / reboot: restart from current value
     if (dtx < 0) dtx = tx;
     rxSpeed = drx / dt; txSpeed = dtx / dt;
-    await db.prepare("INSERT INTO monthly (server_id, period, rx_bytes, tx_bytes) VALUES (?, ?, ?, ?) ON CONFLICT(server_id, period) DO UPDATE SET rx_bytes = rx_bytes + excluded.rx_bytes, tx_bytes = tx_bytes + excluded.tx_bytes")
-      .bind(srv.id, periodKey(srv, nowSec), drx, dtx).run();
+    pendRx += drx; pendTx += dtx;
   }
+  // Flush monthly at most every 10 minutes (pending stays exact in the
+  // state payload and is folded into card/cron totals meanwhile).
+  if (nowSec - num(internal._flush_ts) >= 600 && (pendRx || pendTx)) {
+    await flushMonthly(pendPeriod, pendRx, pendTx);
+    baseRx += pendRx; baseTx += pendTx;
+    pendRx = 0; pendTx = 0;
+    internal._flush_ts = nowSec;
+  }
+
   let spark = [];
   try { spark = JSON.parse(prev?.spark || "[]"); } catch { }
   spark.push(Math.round((rxSpeed + txSpeed) * 10) / 10);
@@ -735,9 +824,10 @@ export async function handleReport(db, settings, srv, payload, nowSec, fetchFn =
       payload.vnstat_tx !== null && payload.vnstat_tx !== undefined &&
       (Math.trunc(num(srv.reset_day, 1)) || 1) === 1) {
     const pkeyV = periodKey({ ...srv, reset_day: 1 }, nowSec);
-    const m = await db.prepare("SELECT rx_bytes, tx_bytes FROM monthly WHERE server_id = ? AND period = ?").bind(srv.id, pkeyV).first();
-    const offRx = Math.max(0, Math.trunc(num(payload.vnstat_rx)) - num(m?.rx_bytes));
-    const offTx = Math.max(0, Math.trunc(num(payload.vnstat_tx)) - num(m?.tx_bytes));
+    const curRx = pkeyV === pkey ? baseRx + pendRx : 0;
+    const curTx = pkeyV === pkey ? baseTx + pendTx : 0;
+    const offRx = Math.max(0, Math.trunc(num(payload.vnstat_rx)) - curRx);
+    const offTx = Math.max(0, Math.trunc(num(payload.vnstat_tx)) - curTx);
     if (String(srv.vnstat_period || "") !== pkeyV ||
         Math.abs(num(srv.vnstat_rx) - offRx) > 1048576 || Math.abs(num(srv.vnstat_tx) - offTx) > 1048576) {
       srv.vnstat_rx = offRx; srv.vnstat_tx = offTx; srv.vnstat_period = pkeyV; srvChanged = true;
@@ -756,10 +846,30 @@ export async function handleReport(db, settings, srv, payload, nowSec, fetchFn =
     await addEvent(db, srv.id, "ip", ipMsg, nowSec);
   }
 
-  // History sample: at most 1/min/server, only with a real computed speed.
+  // SLA mask: initialize once from legacy reports (bounded, indexed),
+  // then roll the 48 half-hour slots forward in the payload.
+  let mask = slaMaskOf(internal);
+  let epoch = num(internal._sla_epoch);
+  let slaFirst = num(internal._sla_first);
+  const curSlot = Math.floor(nowSec / 1800);
+  if (internal._sla_mask === undefined) {
+    const legacy = await legacySlaMasks(db, nowSec);
+    mask = legacy[srv.id]?.mask || 0n;
+    slaFirst = legacy[srv.id]?.first || nowSec;
+    epoch = curSlot;
+  } else if (epoch < curSlot) {
+    const shift = curSlot - epoch;
+    mask = shift >= 48 ? 0n : (mask << BigInt(shift)) & ((1n << 48n) - 1n);
+    epoch = curSlot;
+  }
+  mask |= 1n;
+  if (!slaFirst) slaFirst = nowSec;
+
+  // History sample at the quota density (every N minutes per server),
+  // only with a real computed speed.
   let histMin = num(prev?.hist_min);
   const minute = Math.floor(nowSec / 60);
-  if (hadLast && histMin !== minute) {
+  if (hadLast && minute - histMin >= quota.history_interval_min) {
     histMin = minute;
     const memTotal = numOrNull(payload.mem_total), memUsed = numOrNull(payload.mem_used);
     const diskTotal = numOrNull(payload.disk_total), diskUsed = numOrNull(payload.disk_used);
@@ -771,22 +881,28 @@ export async function handleReport(db, settings, srv, payload, nowSec, fetchFn =
       pings[idx] = numOrNull(p.ms);
       losses[idx] = numOrNull(p.loss);
     });
-    await db.prepare("INSERT OR IGNORE INTO history (server_id, ts, cpu_pct, mem_pct, disk_pct, rx_speed, tx_speed, ping1, ping2, ping3, loss1, loss2, loss3) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    stmts.push(db.prepare("INSERT OR IGNORE INTO history (server_id, ts, cpu_pct, mem_pct, disk_pct, rx_speed, tx_speed, ping1, ping2, ping3, loss1, loss2, loss3) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .bind(srv.id, nowSec, numOrNull(payload.cpu_pct),
         memTotal && memUsed !== null ? memUsed / memTotal * 100 : null,
         diskTotal && diskUsed !== null ? diskUsed / diskTotal * 100 : null,
-        rxSpeed, txSpeed, pings[0], pings[1], pings[2], losses[0], losses[1], losses[2]).run();
+        rxSpeed, txSpeed, pings[0], pings[1], pings[2], losses[0], losses[1], losses[2]));
   }
-  await db.prepare("INSERT INTO state (server_id, last_ts, last_rx, last_tx, rx_speed, tx_speed, spark, payload, hist_min) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(server_id) DO UPDATE SET last_ts = excluded.last_ts, last_rx = excluded.last_rx, last_tx = excluded.last_tx, rx_speed = excluded.rx_speed, tx_speed = excluded.tx_speed, spark = excluded.spark, payload = excluded.payload, hist_min = excluded.hist_min")
-    .bind(srv.id, nowSec, rx, tx, rxSpeed, txSpeed, JSON.stringify(spark), JSON.stringify(payload), histMin).run();
-  await db.prepare("INSERT INTO reports (server_id, ts, rx_total, tx_total) VALUES (?, ?, ?, ?)").bind(srv.id, nowSec, rx, tx).run();
+  const storedPayload = {
+    ...cleanPayload,
+    _pend_rx: pendRx, _pend_tx: pendTx, _pend_period: pendPeriod,
+    _m_rx: baseRx, _m_tx: baseTx, _m_period: basePeriod,
+    _flush_ts: num(internal._flush_ts),
+    _sla_mask: mask.toString(), _sla_epoch: epoch, _sla_first: slaFirst,
+  };
+  stmts.push(db.prepare("INSERT INTO state (server_id, last_ts, last_rx, last_tx, rx_speed, tx_speed, spark, payload, hist_min) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(server_id) DO UPDATE SET last_ts = excluded.last_ts, last_rx = excluded.last_rx, last_tx = excluded.last_tx, rx_speed = excluded.rx_speed, tx_speed = excluded.tx_speed, spark = excluded.spark, payload = excluded.payload, hist_min = excluded.hist_min")
+    .bind(srv.id, nowSec, rx, tx, rxSpeed, txSpeed, JSON.stringify(spark), JSON.stringify(storedPayload), histMin));
+  if (db.batch) await db.batch(stmts);
+  else for (const st of stmts) await st.run();
 
-  const pkey = periodKey(srv, nowSec);
-  const m = await db.prepare("SELECT rx_bytes, tx_bytes FROM monthly WHERE server_id = ? AND period = ?").bind(srv.id, pkey).first();
   const latestSha = await agentSha();
   const update = String(payload.agent_sha || "") === latestSha
     ? {} : { agent_sha: latestSha, agent_url: "/dl/agent.sh" };
-  return { ok: true, throttle: throttleInstruction(srv, nowSec, num(m?.rx_bytes), num(m?.tx_bytes)), update };
+  return { ok: true, throttle: throttleInstruction(srv, nowSec, baseRx + pendRx, baseTx + pendTx), update };
 }
 
 // ---------- pairing ----------
@@ -899,8 +1015,8 @@ async function createServer(db, body) {
   try {
     // Insert-only (servers.id is PRIMARY KEY): a concurrent create of the
     // same ID hits the unique constraint instead of overwriting the archive.
-    await db.prepare("INSERT INTO servers (id, sort, data) VALUES (?, ?, ?)")
-      .bind(srv.id, sort, JSON.stringify(srv)).run();
+    await db.prepare("INSERT INTO servers (id, sort, data, token) VALUES (?, ?, ?, ?)")
+      .bind(srv.id, sort, JSON.stringify(srv), String(srv.token || "")).run();
   } catch (e) {
     if (/unique|constraint|primary/i.test(String(e?.message || e))) {
       return { error: `服务器 ID「${id}」已经存在，不能重复建档（原档案和 Token 不受影响）`, status: 409 };
@@ -929,6 +1045,9 @@ async function exportData(db, settings, opts, nowSec) {
       dashboard_password: settings.dashboard_password || "",
       site_title: siteTitle(settings), bg_color: settings.bg_color || "",
       alerts: alertsOf(settings),
+      quota_mode: normalizeQuotaSettings(settings).mode,
+      quota_count_mode: normalizeQuotaSettings(settings).count_mode,
+      quota_manual_count: normalizeQuotaSettings(settings).manual_count,
     },
     servers, monthly, bindings,
   };
@@ -1017,7 +1136,7 @@ export async function importData(db, data, nowSec) {
       normalized.push(srv);
     }
     prep("DELETE FROM servers");
-    normalized.forEach((srv, i) => prep("INSERT INTO servers (id, sort, data) VALUES (?, ?, ?)", srv.id, i, JSON.stringify(srv)));
+    normalized.forEach((srv, i) => prep("INSERT INTO servers (id, sort, data, token) VALUES (?, ?, ?, ?)", srv.id, i, JSON.stringify(srv), String(srv.token || "")));
     serverCount = normalized.length;
   }
 
@@ -1027,6 +1146,10 @@ export async function importData(db, data, nowSec) {
     const setS = (k, v) => prep("INSERT INTO settings (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", k, String(v));
     if (settingsIn.site_title !== undefined && settingsIn.site_title !== "") setS("site_title", settingsIn.site_title);
     if (settingsIn.bg_color) setS("bg_color", settingsIn.bg_color);
+    const qIn = normalizeQuotaSettings(settingsIn);
+    if (settingsIn.quota_mode !== undefined) setS("quota_mode", qIn.mode);
+    if (settingsIn.quota_count_mode !== undefined) setS("quota_count_mode", qIn.count_mode);
+    if (settingsIn.quota_manual_count !== undefined) setS("quota_manual_count", qIn.manual_count);
     if (settingsIn.alerts) {
       if (typeof settingsIn.alerts !== "object") return bad("导入字段 alerts 格式不对");
       setS("alerts", JSON.stringify(settingsIn.alerts));
@@ -1137,18 +1260,35 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
   const settings = await getSettings(db);
   const alerts = alertsOf(settings);
   const sent = [];
+  const sentKeys = new Set(((await db.prepare("SELECT key FROM sent_alerts").all()).results || []).map((r) => r.key));
   async function alertOnce(key, serverId, kind, msg) {
-    const row = await db.prepare("SELECT 1 AS x FROM sent_alerts WHERE key = ?").bind(key).first();
-    if (row) return false;
+    if (sentKeys.has(key)) return false;
     const res = await notify(settings, msg, fetchFn);
     if (res.failed.length && !res.ok.length) return false; // retry next cron
     await db.prepare("INSERT OR IGNORE INTO sent_alerts (key, ts) VALUES (?, ?)").bind(key, nowSec).run();
+    sentKeys.add(key);
     await addEvent(db, serverId, kind, msg, nowSec);
     sent.push(msg);
     return true;
   }
   if (alerts.enabled !== false) {
     const servers = await getServers(db);
+    const cronStates = {};
+    for (const r of (await db.prepare("SELECT server_id, last_ts, payload FROM state").all()).results || [])
+      cronStates[r.server_id] = r;
+    const cronMonthly = {};
+    for (const r of (await db.prepare("SELECT server_id, period, rx_bytes, tx_bytes FROM monthly WHERE period >= ?")
+      .bind(beijingDateStr(nowSec - 70 * 86400)).all()).results || [])
+      cronMonthly[`${r.server_id}|${r.period}`] = { rx: num(r.rx_bytes), tx: num(r.tx_bytes) };
+    for (const srv of servers) {
+      try {
+        const po = JSON.parse(cronStates[srv.id]?.payload || "{}");
+        if (po._pend_period) {
+          const m = cronMonthly[`${srv.id}|${po._pend_period}`] ||= { rx: 0, tx: 0 };
+          m.rx += num(po._pend_rx); m.tx += num(po._pend_tx);
+        }
+      } catch { }
+    }
     const thresholds = Array.isArray(alerts.traffic_thresholds) && alerts.traffic_thresholds.length
       ? alerts.traffic_thresholds : [80, 90, 100];
     const offlineSec = num(alerts.offline_minutes, 5) * 60;
@@ -1157,8 +1297,8 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
       const quota = num(srv.quota_gb) * 1000 ** 3;
       if (quota > 0) {
         const pkey = periodKey(srv, nowSec);
-        const m = await db.prepare("SELECT rx_bytes, tx_bytes FROM monthly WHERE server_id = ? AND period = ?").bind(srv.id, pkey).first();
-        const used = monthlyUsed(srv, pkey, num(m?.rx_bytes), num(m?.tx_bytes));
+        const m = cronMonthly[`${srv.id}|${pkey}`] || { rx: 0, tx: 0 };
+        const used = monthlyUsed(srv, pkey, m.rx, m.tx);
         const pct = used / quota * 100;
         for (const th of thresholds) {
           if (pct >= num(th)) {
@@ -1167,7 +1307,7 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
           }
         }
       }
-      const st = await db.prepare("SELECT last_ts, payload FROM state WHERE server_id = ?").bind(srv.id).first();
+      const st = cronStates[srv.id];
       const lastTs = num(st?.last_ts);
       const okey = `offline:${srv.id}`;
       if (lastTs && nowSec - lastTs > offlineSec) {
@@ -1175,11 +1315,11 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
         await alertOnce(okey, srv.id, "offline",
           `🔴 离线告警：${name} 已超过 ${Math.trunc(offlineSec / 60)} 分钟没有上报，最后在线 ${lastStr}（北京时间）`);
       } else if (lastTs) {
-        const row = await db.prepare("SELECT 1 AS x FROM sent_alerts WHERE key = ?").bind(okey).first();
-        if (row) {
+        if (sentKeys.has(okey)) {
           const msg = `🟢 已恢复：${name} 重新上线`;
           await notify(settings, msg, fetchFn);
           await db.prepare("DELETE FROM sent_alerts WHERE key = ?").bind(okey).run();
+          sentKeys.delete(okey);
           await addEvent(db, srv.id, "online", msg, nowSec);
           sent.push(msg);
         }
@@ -1214,7 +1354,8 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
   // stale login fails / pair hits.
   await db.prepare("DELETE FROM history WHERE ts < ?").bind(nowSec - 35 * 24 * 3600).run();
   await db.prepare("DELETE FROM reports WHERE ts < ?").bind(nowSec - 48 * 3600).run();
-  await db.prepare("DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY ts DESC, id DESC LIMIT 200)").run();
+  await db.prepare("DELETE FROM events WHERE id IN (SELECT id FROM events ORDER BY id DESC LIMIT -1 OFFSET 200)").run();
+  await db.prepare("DELETE FROM pair_hits WHERE ip IN (SELECT ip FROM pair_hits LIMIT -1 OFFSET 1000)").run();
   await db.prepare("DELETE FROM login_fails WHERE locked_until < ? AND alerted_ts < ?").bind(nowSec - 86400, nowSec - 86400).run();
   await prunePairing(db, nowSec);
   return { sent };
@@ -1226,9 +1367,15 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
   const url = new URL(req.url);
   const path = url.pathname;
   const method = req.method;
-  const settings = await getSettings(db);
+  // Agent endpoints load only the settings they need (quota guard: the
+  // full settings table on every 60s report is wasted row reads).
+  const agentPath = path === "/api/report" || path === "/api/pair" ||
+    path === "/dl/agent.sh" || path === "/dl/install-agent.sh";
+  const settings = agentPath
+    ? await getSettings(db, ["alerts", "site_title", "quota_mode", "quota_count_mode", "quota_manual_count"])
+    : await getSettings(db);
   // Optional first-password seeding from a Worker secret (documented in README).
-  if (needsSetup(settings) && env.ADMIN_PASSWORD && settings.must_reset_password !== "1") {
+  if (!agentPath && needsSetup(settings) && env.ADMIN_PASSWORD && settings.must_reset_password !== "1") {
     settings.dashboard_user = env.ADMIN_USER || settings.dashboard_user || "admin";
     settings.dashboard_password = await hashPassword(env.ADMIN_PASSWORD);
     await setSetting(db, "dashboard_user", settings.dashboard_user);
@@ -1342,9 +1489,8 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
   if (path === "/dl/agent.sh" && method === "GET") {
     // Agent self-update download: agent token only (same as old panel).
     const token = req.headers.get("X-Agent-Token") || req.headers.get("X-Token") || "";
-    const servers = await getServers(db);
-    const ok = token && servers.some((sv) => timingSafeEqual(String(sv.token || ""), token));
-    if (!ok) return new Response("forbidden", { status: 403 });
+    const found = await getServerByToken(db, token);
+    if (!found || !timingSafeEqual(String(found.srv.token || ""), token)) return new Response("forbidden", { status: 403 });
     return new Response(AGENT_SH, { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
   }
   if (path === "/dl/install-agent.sh" && method === "GET") {
@@ -1355,12 +1501,11 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
   if (path === "/api/pair" && method === "POST") return handlePair(req, db, settings, nowSec, fetchFn);
   if (path === "/api/report" && method === "POST") {
     const token = req.headers.get("X-Token") || req.headers.get("X-Agent-Token") || "";
-    const servers = await getServers(db);
-    const srv = token ? servers.find((s) => timingSafeEqual(String(s.token || ""), token)) : null;
-    if (!srv) return new Response("forbidden", { status: 403 });
+    const found = await getServerByToken(db, token);
+    if (!found || !timingSafeEqual(String(found.srv.token || ""), token)) return new Response("forbidden", { status: 403 });
     const { data, error } = await readJson(req);
     if (error) return new Response("bad request", { status: error });
-    return json(await handleReport(db, settings, srv, data, nowSec, fetchFn));
+    return json(await handleReport(db, settings, found.srv, data, nowSec, fetchFn, found.total));
   }
 
   // Everything below needs login.
@@ -1376,7 +1521,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
   if (!authed) return needAuth();
   if (method !== "GET" && !sameOrigin(req)) return json({ error: "跨站请求已拒绝" }, 403);
 
-  if (path === "/api/state" && method === "GET") return json(await statePayload(db, nowSec));
+  if (path === "/api/state" && method === "GET") return json(await statePayload(db, settings, nowSec));
   if (path === "/api/events" && method === "GET") {
     return json(((await db.prepare("SELECT ts, server_id, kind, text FROM events ORDER BY ts DESC, id DESC LIMIT 30").all()).results || []));
   }
@@ -1385,11 +1530,13 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     return json(((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts").all()).results || []));
   }
   if (path === "/api/history" && method === "GET") {
-    const data = await historyApi(db, await getServers(db), url.searchParams.get("id") || "", url.searchParams.get("range") || "24h", nowSec);
+    const servers = await getServers(db);
+    const data = await historyApi(db, servers, url.searchParams.get("id") || "", url.searchParams.get("range") || "24h", nowSec, computeQuota(settings, servers.length));
     return data ? json(data) : json({ status: "error" }, 404);
   }
   if (path === "/api/compare" && method === "GET") {
-    return json(await compareApi(db, await getServers(db), url.searchParams.get("metric") || "ping1", url.searchParams.get("range") || "24h", nowSec));
+    const servers = await getServers(db);
+    return json(await compareApi(db, servers, url.searchParams.get("metric") || "ping1", url.searchParams.get("range") || "24h", nowSec, computeQuota(settings, servers.length)));
   }
   if (path === "/api/order" && method === "POST") {
     const { data, error } = await readJson(req);
@@ -1445,9 +1592,27 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
       bg_color: lightBgColor(settings.bg_color),
       dashboard_user: settings.dashboard_user || "admin",
       alerts: alertsOf(settings),
+      quota: computeQuota(settings, (await getServers(db)).length),
       servers: await getServers(db),
       pairing: await (async () => { await prunePairing(db, nowSec); return ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts").all()).results || []); })(),
     });
+  }
+  if (path === "/api/settings/quota" && method === "POST") {
+    const { data, error } = await readJson(req);
+    if (error) return json({ error: "请求格式不对" }, error);
+    const sel = normalizeQuotaSettings({
+      quota_mode: data.mode, quota_count_mode: data.count_mode,
+      quota_manual_count: data.manual_count,
+    });
+    if (data.preview !== true) {
+      await setSetting(db, "quota_mode", sel.mode);
+      await setSetting(db, "quota_count_mode", sel.count_mode);
+      await setSetting(db, "quota_manual_count", sel.manual_count);
+    }
+    const servers = await getServers(db);
+    return json({ ok: true, quota: computeQuota(
+      { quota_mode: sel.mode, quota_count_mode: sel.count_mode, quota_manual_count: sel.manual_count },
+      servers.length) });
   }
   if (path === "/api/settings/servers" && method === "POST") {
     const { data, error } = await readJson(req);
