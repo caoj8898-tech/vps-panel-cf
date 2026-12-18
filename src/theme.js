@@ -7,6 +7,17 @@
 // mirrors every prefers-color-scheme rule in ui.js/settings-ui.js under
 // both themes with !important, so system dark mode can never produce a
 // mixed light-bg/dark-card state.
+// A custom background only applies in light theme, and only if it is
+// actually light: a stored dark colour (e.g. deep blue picked earlier)
+// must never become the light-theme page background behind white cards.
+export function lightBgColor(color) {
+  const m = /^#([0-9a-fA-F]{6})$/.exec(String(color || ""));
+  if (!m) return "#eef1f4";
+  const n = parseInt(m[1], 16);
+  const lin = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+  const lum = 0.2126 * lin(n >> 16 & 255) + 0.7152 * lin(n >> 8 & 255) + 0.0722 * lin(n & 255);
+  return lum > 0.3 ? "#" + m[1].toLowerCase() : "#eef1f4";
+}
 export function beijingThemeName(nowMs = Date.now()) {
   const hour = new Date(nowMs + 8 * 3600 * 1000).getUTCHours();
   return hour >= 7 && hour < 18 ? "light" : "dark";
@@ -183,7 +194,8 @@ html[data-theme="dark"] .srv{border-color:#38383a !important}
 html[data-theme="dark"] .err{color:#ff8a80 !important}
 html[data-theme="dark"] .tip{color:#8e8e93 !important}
 `;
-export function themeSnippet(bgColor) {
+export function themeSnippet(rawBgColor) {
+  const bgColor = lightBgColor(rawBgColor);
   // Manual override (settings 深色模式 switch) is temporary: stored with an
   // expiry at the next 07:00/18:00 Beijing boundary, when the schedule
   // takes over again automatically.

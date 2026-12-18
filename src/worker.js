@@ -20,7 +20,7 @@ import { DASHBOARD_HTML, LOGIN_HTML } from "./ui.js";
 import { SETTINGS_HTML, SETUP_HTML } from "./settings-ui.js";
 import { AGENT_SH } from "./agent-sh.js";
 import { VERSION } from "./version.js";
-import { themeSnippet } from "./theme.js";
+import { themeSnippet, lightBgColor } from "./theme.js";
 import { ICON_512_B64, ICON_192_B64, APPLE_TOUCH_ICON_B64, FAVICON_B64 } from "./icons.js";
 export { VERSION };
 
@@ -487,7 +487,7 @@ function needsSetup(settings) {
   return !settings.dashboard_password || String(settings.dashboard_password).startsWith("scrypt$") || settings.must_reset_password === "1";
 }
 function pageWithTitle(tpl, settings, extra = {}) {
-  const bg = validColor(settings.bg_color) ? settings.bg_color : "#eef1f4";
+  const bg = lightBgColor(settings.bg_color);
   let out = tpl.replaceAll("__VERSION__", VERSION)
     .replaceAll("__APP_NAME__", escHtml(appName(settings)))
     .replaceAll("__SITE_TITLE__", escHtml(siteTitle(settings)))
@@ -1249,7 +1249,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     const manifest = {
       name: title, short_name: title, lang: "zh-CN",
       start_url: "/", scope: "/", display: "standalone",
-      background_color: validColor(settings.bg_color) ? settings.bg_color : "#eef1f4",
+      background_color: lightBgColor(settings.bg_color),
       theme_color: "#eef1f4",
       icons: [
         { src: "/icon-192.png?v=" + VERSION, sizes: "192x192", type: "image/png", purpose: "any" },
@@ -1442,7 +1442,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
   if (path === "/api/settings" && method === "GET") {
     return json({
       site_title: siteTitle(settings),
-      bg_color: validColor(settings.bg_color) ? settings.bg_color : "#eef1f4",
+      bg_color: lightBgColor(settings.bg_color),
       dashboard_user: settings.dashboard_user || "admin",
       alerts: alertsOf(settings),
       servers: await getServers(db),
@@ -1509,7 +1509,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     if (data.site_title !== undefined) await setSetting(db, "site_title", String(data.site_title).slice(0, 64));
     if (data.bg_color !== undefined) {
       if (!validColor(data.bg_color)) return json({ error: "背景颜色格式不对，要像 #eef1f4" }, 400);
-      await setSetting(db, "bg_color", data.bg_color);
+      await setSetting(db, "bg_color", lightBgColor(data.bg_color));
     }
     return json({ ok: true });
   }

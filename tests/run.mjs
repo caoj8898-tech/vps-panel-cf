@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
 import { SETTINGS_HTML, SETUP_HTML } from "../src/settings-ui.js";
-import { beijingThemeName, THEME_CSS, themeSnippet } from "../src/theme.js";
+import { beijingThemeName, THEME_CSS, themeSnippet, lightBgColor } from "../src/theme.js";
 
 let pass = 0, fail = 0;
 function ok(cond, name, extra = "") {
@@ -635,7 +635,7 @@ async function main() {
     ok(set1.text.includes("--panel-bg:#ffcc00") && !set1.text.includes('<body style="background:'), "settings custom bg via theme var, no inline body bg");
     const api13 = await req(env13, "/api/settings", { headers: auth13 });
     eq(api13.json.bg_color, "#ffcc00", "bg color persists after reload");
-    ok(SETTINGS_HTML.includes("appearance_msg") && SETTINGS_HTML.includes("document.body.style.background=this.value"), "appearance live preview + local feedback");
+    ok(SETTINGS_HTML.includes("appearance_msg") && SETTINGS_HTML.includes("previewBg(this.value)") && SETTINGS_HTML.includes("effBg"), "appearance live preview + local feedback");
     const badColor = await req(env13, "/api/settings/appearance", { method: "POST", headers: auth13, body: { bg_color: "red" } });
     eq(badColor.status, 400, "invalid bg color rejected");
   }
@@ -863,6 +863,12 @@ async function main() {
     ok(snip.includes("panel-theme-manual") && snip.includes("__setManualTheme") && snip.includes("nextBoundary"), "manual theme override stored until next 07/18 boundary");
     ok(snip.includes("manual()||sched()"), "schedule overrides expired manual choice");
     const setT = await req(envT, "/settings", { headers: authT });
+    eq(lightBgColor("#0a1e5e"), "#eef1f4", "deep blue custom bg rejected in light theme");
+    eq(lightBgColor("#000000"), "#eef1f4", "black custom bg rejected in light theme");
+    eq(lightBgColor("#dce8dc"), "#dce8dc", "light custom bg kept");
+    eq(lightBgColor("#ffcc00"), "#ffcc00", "bright custom bg kept");
+    eq(lightBgColor("junk"), "#eef1f4", "invalid bg defaults");
+    ok(themeSnippet("#0a1e5e").includes("--panel-bg:#eef1f4"), "dark stored bg never reaches light page");
     ok(setT.text.includes('id="theme_dark"') && setT.text.includes("深色模式") && setT.text.includes("手动切换只是临时的"), "settings has Apple dark-mode switch with temporary note");
   }
 console.log(`\n${pass} passed, ${fail} failed`);
