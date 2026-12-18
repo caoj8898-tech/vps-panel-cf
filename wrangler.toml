@@ -3,6 +3,21 @@ main = "src/worker.js"
 compatibility_date = "2026-12-01"
 workers_dev = true
 
+# 自定义域名（二选一，部署时再打开）：
+# 注意：routes 必须放在这里（顶层，[[d1_databases]] 和 [triggers] 之前），
+# 放到 [triggers] 后面会被当成 triggers 的字段，域名绑不上。
+# 方案 A（推荐）：复用现在的 panel.example.com。注意旧面板隧道还占着
+#   这个域名，切换时要先停旧隧道的这条路由，再把域名绑到 Worker，
+#   Agent 的 PANEL_URL 不用改（还是 https://panel.example.com）。
+# routes = [
+#   { pattern = "panel.example.com", custom_domain = true }
+# ]
+# 方案 B：新子域名先并行试运行，如 panel-cf.example.com，
+#   确认没问题再切 Agent 的 PANEL_URL 和正式域名。
+# routes = [
+#   { pattern = "panel-cf.example.com", custom_domain = true }
+# ]
+
 # D1 数据库：先执行 wrangler d1 create vps-panel-cf，
 # 把输出的 database_id 填到下面（现在是占位符，不能直接部署）。
 [[d1_databases]]
@@ -16,19 +31,6 @@ migrations_dir = "migrations"
 # 每次触发也算一次 Worker 请求（每天 720 次，全账号共享额度内）。
 [triggers]
 crons = ["*/2 * * * *"]
-
-# 自定义域名（二选一，部署时再打开）：
-# 方案 A（推荐）：复用现在的 panel.example.com。注意旧面板隧道还占着
-#   这个域名，切换时要先停旧隧道的这条路由，再把域名绑到 Worker，
-#   Agent 的 PANEL_URL 不用改（还是 https://panel.example.com）。
-# routes = [
-#   { pattern = "panel.example.com", custom_domain = true }
-# ]
-# 方案 B：新子域名先并行试运行，如 panel-cf.example.com，
-#   确认没问题再切 Agent 的 PANEL_URL 和正式域名。
-# routes = [
-#   { pattern = "panel-cf.example.com", custom_domain = true }
-# ]
 
 # 可选密钥（用 wrangler secret put 设置，不要写在这里）：
 #   SETUP_TOKEN    首次 /setup 设置密码时要填的口令（推荐设置，防别人抢先设密码）
