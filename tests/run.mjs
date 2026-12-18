@@ -598,6 +598,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("await importBackup(raw,file.name)"), "file import reuses chunked import flow");
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
+    ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
     eq(VERSION, "v20261218.14", "single VERSION constant is v20261218.14");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
@@ -660,9 +661,9 @@ async function main() {
     eq(noChan.status, 400, "alert test with no channels is an error, not fake success");
     ok(String(noChan.json.error || "").includes("还没配置"), "alert test no-channel error text");
   }
-  // --- export filename: vps-panel-cf-YYYYMMDD-HHmmss.json (Beijing) ---
+  // --- export filename: vps-panel-cf-备份-YYYYMMDD-HHmmss.json (Beijing) ---
   {
-    ok(SETTINGS_HTML.includes('"vps-panel-cf-"') && SETTINGS_HTML.includes("Date.now()+8*3600*1000"), "export filename uses Beijing timestamp");
+    ok(SETTINGS_HTML.includes('"vps-panel-cf-备份-"') && SETTINGS_HTML.includes("Date.now()+8*3600*1000"), "export filename uses Beijing timestamp");
     ok(!SETTINGS_HTML.includes("vps-panel-cf-backup.json"), "old fixed export filename gone");
     // execute the filename expression extracted from the page script
     const m = SETTINGS_HTML.match(/var bj=new Date\(Date\.now\(\)\+8\*3600\*1000\)[\s\S]*?var fname=([^;]+);/);
@@ -671,7 +672,7 @@ async function main() {
       const fixed = new Date(Date.UTC(2026, 11, 18, 15, 38, 5)); // 23:38:05 Beijing
       const fname = new Function("Date", "var bj=new Date(Date.now()+8*3600*1000),p2=function(n){return String(n).padStart(2,\"0\");};return " + m[1] + ";")(
         class extends Date { static now() { return fixed.getTime(); } });
-      eq(fname, "vps-panel-cf-20261218-233805.json", "export filename format vps-panel-cf-YYYYMMDD-HHmmss.json");
+      eq(fname, "vps-panel-cf-备份-20261218-233805.json", "export filename format vps-panel-cf-备份-YYYYMMDD-HHmmss.json");
     }
   }
 

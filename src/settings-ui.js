@@ -222,7 +222,7 @@ async function exportBackup(){
   delete out.reports_total;delete out.reports_offset;delete out.reports_next_offset;
   var blob=new Blob([JSON.stringify(out,null,2)],{type:"application/json"});
   var bj=new Date(Date.now()+8*3600*1000),p2=function(n){return String(n).padStart(2,"0");};
-  var fname="vps-panel-cf-"+bj.getUTCFullYear()+p2(bj.getUTCMonth()+1)+p2(bj.getUTCDate())+"-"+p2(bj.getUTCHours())+p2(bj.getUTCMinutes())+p2(bj.getUTCSeconds())+".json";
+  var fname="vps-panel-cf-备份-"+bj.getUTCFullYear()+p2(bj.getUTCMonth()+1)+p2(bj.getUTCDate())+"-"+p2(bj.getUTCHours())+p2(bj.getUTCMinutes())+p2(bj.getUTCSeconds())+".json";
   var a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=fname;a.click();
   msg("导出完成：历史 "+hist.length+" 行，SLA 记录 "+reps.length+" 行");
  }catch(e){msg(e.message,1);}
