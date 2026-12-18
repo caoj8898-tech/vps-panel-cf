@@ -3,6 +3,15 @@
 export const SETTINGS_HTML = `<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="__SITE_TITLE__">
+<meta name="theme-color" content="#eef1f4">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=__VERSION__">
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=__VERSION__">
+<link rel="icon" href="/favicon.ico?v=__VERSION__">
 <title>设置 - __SITE_TITLE__</title>
 <style>
 *{box-sizing:border-box}body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:__BG_COLOR__;color:#2b3440;margin:0;padding:18px}
@@ -29,12 +38,12 @@ a{color:#2563eb;text-decoration:none}.backbtn{font-size:20px;font-weight:400;pad
 .srv{border:1px solid #e3eaf0;border-radius:12px;padding:12px;margin:10px 0}
 .srv summary{cursor:pointer;font-weight:700}
 small{color:#8a97a5}code{word-break:break-all}
-@media(prefers-color-scheme:dark){body{background:#000;color:#e5e5ea}.card{background:#1c1c1e;border-color:#38383a}input,select,textarea{background:#2c2c2e;border-color:#38383a;color:#fff}label{color:#aeaeb2}button.ghost{background:#1c1c1e}.srv{border-color:#38383a}}
+@media(prefers-color-scheme:dark){#install_card{background:#16233a!important;border-color:#2c4a7c!important}body{background:#000;color:#e5e5ea}.card{background:#1c1c1e;border-color:#38383a}input,select,textarea{background:#2c2c2e;border-color:#38383a;color:#fff}label{color:#aeaeb2}button.ghost{background:#1c1c1e}.srv{border-color:#38383a}}
 </style></head><body__BG_STYLE__><div class="wrap">
 <h1><a class="backbtn" href="/">‹ 返回</a> 设置</h1><div class="msg" id="msg"></div><div id="toast" role="status"></div>
 
 <div class="card"><h2>待绑定的 Agent</h2><div id="pairing">加载中…</div>
-<small>批准时只能绑到已有服务器；没有档案先在下面「新建服务器」建档，再回来批准。</small></div>
+<small>批准时只能绑到已有服务器；没有档案先在下面「新建服务器」建档，再回来批准。申请 30 分钟没批准会自动过期（Agent 会重新申请）。批准前核对主机名和 IP 是不是你刚装的那台。</small></div>
 
 <div class="card"><h2>服务器</h2><div id="servers">加载中…</div>
 <details class="srv"><summary>新建服务器（建档）</summary>
@@ -48,6 +57,14 @@ small{color:#8a97a5}code{word-break:break-all}
 <div><label>重置时区</label><select id="n_tz"><option value="local">北京时间</option><option value="utc">UTC</option></select></div>
 <div><label>到期日（可空）</label><input id="n_expire" type="date"></div>
 </div><button onclick="createServer()">新建服务器</button></details>
+<div id="install_card" style="display:none;border:1px solid #bcd3f5;background:#f2f7ff;border-radius:12px;padding:14px;margin:12px 0">
+<h2 id="install_title">安装 Agent</h2>
+<small>在新机器上用 root 粘贴运行这一行（面板地址已自动填好，没有 Token）：</small>
+<div style="display:flex;gap:8px;align-items:stretch;margin-top:8px">
+<code id="install_cmd" style="flex:1;background:#0f172a;color:#e2e8f0;border-radius:9px;padding:11px 12px;font-size:13px;line-height:1.5;word-break:break-all"></code>
+<button id="install_copy" style="margin:0;flex:none" onclick="copyInstall()">复制</button></div>
+<small id="install_wait">装完后回到本页最上面「待绑定的 Agent」，核对主机名和 IP 是刚装的那台，选档案批准绑定，约 1 分钟上线。申请 30 分钟没批准会自动过期，Agent 会重新申请。</small>
+</div>
 <small>排序：在首页点「排序」拖动卡片即可，松手自动保存。</small></div>
 
 <div class="card"><h2>告警推送</h2>
@@ -113,16 +130,38 @@ async function load(){
  document.getElementById("a_webhook").value=a.webhook_url||"";
  renderPairing();renderServers();
 }
+var lastCreatedId="";
+function pairTime(ts){if(!ts)return "";var d=new Date((Number(ts)+8*3600)*1000),p2=function(n){return String(n).padStart(2,"0");};return "申请于 "+p2(d.getUTCMonth()+1)+"-"+p2(d.getUTCDate())+" "+p2(d.getUTCHours())+":"+p2(d.getUTCMinutes())+"（北京时间）";}
 function renderPairing(){
  var box=document.getElementById("pairing"),list=DATA.pairing||[];
  if(!list.length){box.innerHTML="<small>暂无等待绑定的 Agent</small>";return;}
- var opts=(DATA.servers||[]).map(function(s){return '<option value="'+esc(s.id)+'">'+esc(s.name)+"（"+esc(s.id)+"）</option>";}).join("");
+ var opts=(DATA.servers||[]).map(function(s){return '<option value="'+esc(s.id)+'"'+(s.id===lastCreatedId?" selected":"")+'>'+esc(s.name)+"（"+esc(s.id)+"）</option>";}).join("");
  box.innerHTML=list.map(function(p,i){
-  return '<div class="row"><span>'+esc(p.hostname)+"（"+esc(p.ip)+"）</span>"+
+  return '<div class="row"><span>'+esc(p.hostname)+"（"+esc(p.ip)+"）<br><small>"+esc(pairTime(p.first_ts))+"</small></span>"+
   '<span><select id="pair_sel_'+i+'" style="width:auto">'+opts+'</select> '+
   '<button onclick="approvePair('+i+')">绑到已有服务器</button>'+
   '<button class="danger" onclick="rejectPair('+i+')">拒绝</button></span></div>';
  }).join("")+(opts?"":'<div class="err">还没有服务器档案，先在下面新建服务器再批准。</div>');
+}
+function showInstall(id,name){
+ lastCreatedId=id||"";
+ if(!name&&DATA){var f=(DATA.servers||[]).filter(function(x){return x.id===id;})[0];if(f)name=f.name;}
+ var origin=location.origin;
+ var cmd="curl -fsSL "+origin+"/dl/install-agent.sh | bash -s -- "+origin;
+ document.getElementById("install_cmd").textContent=cmd;
+ document.getElementById("install_title").textContent="安装 Agent"+(name?"（"+name+"）":"");
+ var card=document.getElementById("install_card");
+ card.style.display="block";
+ card.scrollIntoView({behavior:"smooth",block:"center"});
+}
+async function copyInstall(){
+ var cmd=document.getElementById("install_cmd").textContent;
+ try{await navigator.clipboard.writeText(cmd);msg("安装命令已复制，去新机器粘贴运行");}
+ catch(e){
+  var ta=document.createElement("textarea");ta.value=cmd;document.body.appendChild(ta);
+  ta.select();try{document.execCommand("copy");msg("安装命令已复制，去新机器粘贴运行");}catch(e2){msg("复制失败，长按命令手动复制",1);}
+  ta.remove();
+ }
 }
 async function approvePair(i){try{await post("/api/pairing/approve",{agent_id:DATA.pairing[i].agent_id,server_id:document.getElementById("pair_sel_"+i).value});msg("已绑定，Agent 约 1 分钟内开始上报");load();}catch(e){msg(e.message,1);}}
 async function rejectPair(i){try{await post("/api/pairing/reject",{agent_id:DATA.pairing[i].agent_id});msg("已拒绝");load();}catch(e){msg(e.message,1);}}
@@ -146,15 +185,16 @@ function srvForm(s){
  '<div class="swrow"><span>显示存活天数</span>'+sw("f_alive_"+s.id,!!s.show_alive)+'</div>'+
  '<div class="swrow"><span>流量达标自动限速</span>'+sw("f_then_"+s.id,!!th.enabled)+'</div>'+
  '<div class="swrow"><span>流量达标保底断流</span>'+sw("f_coen_"+s.id,!!co.enabled)+'</div>'+
- '<label>Agent Token</label><code>'+esc(s.token||"")+'</code><br>'+
+ '<small>Agent Token 不显示（安装走自动配对，不用填 Token）。</small><br>'+
  '<button onclick="saveServer(\\''+s.id+'\\')">保存</button>'+
+ '<button class="ghost" onclick="showInstall(\\''+s.id+'\\')">安装命令</button>'+
  '<button class="ghost" onclick="rotateToken(\\''+s.id+'\\')">换 Token</button>'+
  '<button class="danger" onclick="deleteServer(\\''+s.id+'\\')">删除服务器</button></details>';
 }
 function renderServers(){document.getElementById("servers").innerHTML=(DATA.servers||[]).map(srvForm).join("")||"<small>还没有服务器，先在下面新建。</small>";}
 function v(id){return document.getElementById(id).value;}
 function c(id){return document.getElementById(id).checked;}
-async function createServer(){try{var d=await post("/api/settings/servers",{id:v("n_id").trim(),name:v("n_name").trim(),country:v("n_country").trim(),quota_gb:Number(v("n_quota")||0),net_mode:v("n_mode"),reset_day:Number(v("n_reset")||1),period_tz:v("n_tz"),expire_date:v("n_expire")});msg("已建档 "+d.server.id+"，Token 已生成（展开服务器可看）");load();}catch(e){msg(e.message,1);}}
+async function createServer(){try{var d=await post("/api/settings/servers",{id:v("n_id").trim(),name:v("n_name").trim(),country:v("n_country").trim(),quota_gb:Number(v("n_quota")||0),net_mode:v("n_mode"),reset_day:Number(v("n_reset")||1),period_tz:v("n_tz"),expire_date:v("n_expire")});msg("已建档 "+d.server.id+"，复制下面安装命令去新机器运行");await load();showInstall(d.server.id,d.server.name);}catch(e){msg(e.message,1);}}
 async function saveServer(id){try{var body={name:v("f_name_"+id),country:v("f_country_"+id),quota_gb:Number(v("f_quota_"+id)||0),net_mode:v("f_mode_"+id),reset_day:Number(v("f_reset_"+id)||1),period_tz:v("f_tz_"+id),expire_date:v("f_expire_"+id),created_manual:v("f_created_"+id),show_alive:c("f_alive_"+id),throttle:{enabled:c("f_then_"+id),pct:Number(v("f_thpct_"+id)||80),mbps:Number(v("f_thmbps_"+id)||5)},cutoff:{enabled:c("f_coen_"+id),pct:Number(v("f_copct_"+id)||95)}};var off=v("f_offset_"+id);if(off!=="")body.used_offset_gb=Number(off);await api("/api/settings/servers/"+encodeURIComponent(id),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});msg("已保存 "+id);load();}catch(e){msg(e.message,1);}}
 async function rotateToken(id){if(!confirm("换 Token 后旧 Token 立即失效，Agent 要重新绑定或改配置。确定？"))return;try{await api("/api/settings/servers/"+encodeURIComponent(id),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({rotate_token:true})});msg("Token 已更换");load();}catch(e){msg(e.message,1);}}
 async function deleteServer(id){if(!confirm("删除服务器 "+id+"？它的历史数据也会删。"))return;try{await api("/api/settings/servers/"+encodeURIComponent(id),{method:"DELETE"});msg("已删除 "+id);load();}catch(e){msg(e.message,1);}}
@@ -374,6 +414,15 @@ load().catch(function(e){msg(e.message,1);});
 export const SETUP_HTML = `<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="__SITE_TITLE__">
+<meta name="theme-color" content="#eef1f4">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=__VERSION__">
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=__VERSION__">
+<link rel="icon" href="/favicon.ico?v=__VERSION__">
 <title>首次设置 - __SITE_TITLE__</title>
 <style>body{font-family:-apple-system,system-ui,sans-serif;background:#eef1f4;margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh}
 .card{background:#fff;border-radius:14px;padding:28px 24px;width:min(340px,88vw);box-shadow:0 4px 24px rgba(0,0,0,.08)}

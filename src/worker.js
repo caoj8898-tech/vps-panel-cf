@@ -10,6 +10,9 @@
 // reported agent_sha differs from the embedded agent.sh (src/agent-sh.js);
 // agent downloads /dl/agent.sh with X-Agent-Token, verifies sha256 + bash
 // syntax itself, then replaces and restarts. Panel never sends commands.
+// New-machine install: GET /dl/install-agent.sh is public and secret-free
+// (embedded agent.sh + empty TOKEN); the agent pairs with a self-generated
+// agent_id and only receives a server token after admin approval.
 // Password storage: pbkdf2-sha256$<iterations>$<salt b64>$<hash b64>
 // (Workers WebCrypto has no scrypt; old scrypt hashes cannot be verified
 // here, importing one forces a password reset via /setup.)
@@ -17,6 +20,7 @@ import { DASHBOARD_HTML, LOGIN_HTML } from "./ui.js";
 import { SETTINGS_HTML, SETUP_HTML } from "./settings-ui.js";
 import { AGENT_SH } from "./agent-sh.js";
 import { VERSION } from "./version.js";
+import { ICON_512_B64, ICON_192_B64, APPLE_TOUCH_ICON_B64, FAVICON_B64 } from "./icons.js";
 export { VERSION };
 
 export const SERVER_COLORS = ["#3a7cc0", "#e67e22", "#1d9e5f", "#9b59b6", "#d94f4f", "#16a085", "#b8860b", "#5d6d7e"];
@@ -24,6 +28,13 @@ export const HIST_RANGES = { "24h": [24 * 3600, 60], "7d": [7 * 24 * 3600, 600],
 const HIST_COLS = ["cpu_pct", "mem_pct", "disk_pct", "rx_speed", "tx_speed", "ping1", "ping2", "ping3", "loss1", "loss2", "loss3"];
 const CARRIER_IDX = { "电信": 0, "联通": 1, "移动": 2 };
 const PBKDF2_ITER = 100000;
+const PWA_ICONS = {
+  "/icon-512.png": ICON_512_B64,
+  "/icon-192.png": ICON_192_B64,
+  "/apple-touch-icon.png": APPLE_TOUCH_ICON_B64,
+  "/favicon.png": FAVICON_B64,
+  "/favicon.ico": FAVICON_B64,
+};
 const SESSION_DAYS = 90;
 
 // ---------- small helpers ----------
@@ -201,6 +212,86 @@ export function agentSha() {
   return agentShaPromise;
 }
 export { AGENT_SH };
+
+// ---------- public install script (no secrets) ----------
+// Served unauthenticated so a brand-new machine can install with one line:
+//   curl -fsSL https://panel.example.com/dl/install-agent.sh | bash -s -- https://panel.example.com
+// It embeds the same agent.sh, writes agent.conf with TOKEN= (empty) and
+// starts pairing; a token is issued only after admin approval in settings.
+// Nothing secret is in here: no server token, no password, no keys.
+export function installAgentScript() {
+  return `#!/usr/bin/env bash
+# Vps Panel Agent 安装脚本（新机器一行安装，自动配对模式）
+# 用法：curl -fsSL <面板地址>/dl/install-agent.sh | bash -s -- <面板地址>
+# 不带 Token：装完去面板「设置 → 待绑定的 Agent」核对主机名/IP 后批准，
+# 它会自动领到 Token 开始上报。未批准前拿不到任何数据和控制权。
+set -e
+if [ "$(id -u)" != "0" ]; then
+  echo "请用 root 运行" >&2
+  exit 1
+fi
+PANEL_URL="\${1:-}"
+case "$PANEL_URL" in
+  https://*|http://*) ;;
+  *) echo "用法：curl -fsSL <面板地址>/dl/install-agent.sh | bash -s -- <面板地址>" >&2; exit 1 ;;
+esac
+case "$PANEL_URL" in
+  *[!A-Za-z0-9:./_-]*) echo "面板地址格式不对" >&2; exit 1 ;;
+esac
+PANEL_URL="\${PANEL_URL%/}"
+# 依赖（已装会跳过，装不上也不中断：agent 会降级上报）
+if command -v apt-get >/dev/null 2>&1; then
+  apt-get update -qq >/dev/null 2>&1 || true
+  apt-get install -y -qq curl iputils-ping iproute2 vnstat >/dev/null 2>&1 || true
+  systemctl enable --now vnstat >/dev/null 2>&1 || true
+elif command -v dnf >/dev/null 2>&1; then
+  dnf install -y -q curl iputils iproute vnstat >/dev/null 2>&1 || true
+elif command -v yum >/dev/null 2>&1; then
+  yum install -y -q curl iputils iproute vnstat >/dev/null 2>&1 || true
+elif command -v apk >/dev/null 2>&1; then
+  apk add --no-cache curl iputils iproute2 vnstat >/dev/null 2>&1 || true
+fi
+DEST="/opt/vps-agent"
+mkdir -p "$DEST"
+cat > "$DEST/agent.sh" <<'VPS_AGENT_SH_EOF'
+${AGENT_SH}VPS_AGENT_SH_EOF
+chmod +x "$DEST/agent.sh"
+cat > "$DEST/agent.conf" <<EOF
+PANEL_URL=$PANEL_URL
+TOKEN=
+INTERVAL=60
+PING_TARGETS="电信|202.102.134.68,联通|210.21.196.6,移动|211.136.192.6"
+EOF
+chmod 600 "$DEST/agent.conf" 2>/dev/null || true
+chown root:root "$DEST/agent.conf" 2>/dev/null || true
+if command -v systemctl >/dev/null 2>&1; then
+  cat > /etc/systemd/system/vps-agent.service <<EOF
+[Unit]
+Description=Vps Panel Agent (metrics reporter, outbound only)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env bash $DEST/agent.sh
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable vps-agent >/dev/null 2>&1 || true
+  systemctl restart vps-agent
+else
+  nohup bash "$DEST/agent.sh" >/var/log/vps-agent.log 2>&1 &
+fi
+echo "Agent 已启动（自动配对模式，还没有 Token）。"
+echo "去面板「设置 → 待绑定的 Agent」，核对主机名和 IP 是这台机后，选档案批准绑定。"
+echo "批准后约 1 分钟开始上报；申请 30 分钟没批准会自动过期，Agent 会重新申请。"
+`;
+}
 
 // ---------- D1 access ----------
 async function getSettings(db) {
@@ -476,6 +567,7 @@ async function statePayload(db, nowSec) {
   const latestSha = await agentSha();
   const views = servers.map((srv, i) => serverView(srv, states[srv.id], monthly, sla(srv.id, !!states[srv.id]?.last_ts), nowSec, i, latestSha));
   const events = ((await db.prepare("SELECT ts, server_id, kind, text FROM events ORDER BY ts DESC, id DESC LIMIT 30").all()).results || []);
+  await prunePairing(db, nowSec);
   const pairing = ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts").all()).results || []);
   return { servers: views, events, pairing };
 }
@@ -684,7 +776,14 @@ export async function handleReport(db, settings, srv, payload, nowSec, fetchFn =
 }
 
 // ---------- pairing ----------
-async function handlePair(req, db, nowSec) {
+// Pending requests expire after 30 minutes unapproved (a still-running
+// agent simply re-applies on its next cycle, so approval stays possible;
+// one-shot strangers do not pile up in the list forever).
+export const PAIR_EXPIRY_SEC = 30 * 60;
+async function prunePairing(db, nowSec) {
+  await db.prepare("DELETE FROM pairing WHERE first_ts < ?").bind(nowSec - PAIR_EXPIRY_SEC).run();
+}
+async function handlePair(req, db, settings, nowSec, fetchFn = fetch) {
   const { data, error } = await readJson(req);
   if (error) return json({ status: "error" }, error);
   const ip = clientIp(req);
@@ -706,6 +805,7 @@ async function handlePair(req, db, nowSec) {
     if (srv) return json({ status: "bound", server_id: srv.id, token: srv.token || "" });
     await db.prepare("DELETE FROM bindings WHERE agent_id = ?").bind(agentId).run();
   }
+  await prunePairing(db, nowSec);
   const cnt = await db.prepare("SELECT COUNT(*) AS c FROM pairing").first();
   const old = await db.prepare("SELECT first_ts FROM pairing WHERE agent_id = ?").bind(agentId).first();
   if (!old && num(cnt?.c) >= 50) {
@@ -713,6 +813,13 @@ async function handlePair(req, db, nowSec) {
   }
   await db.prepare("INSERT INTO pairing (agent_id, hostname, ip, first_ts, last_ts) VALUES (?, ?, ?, ?, ?) ON CONFLICT(agent_id) DO UPDATE SET hostname = excluded.hostname, ip = excluded.ip, last_ts = excluded.last_ts")
     .bind(agentId, hostname, ip, nowSec, nowSec).run();
+  if (!old) {
+    // New pairing request: push an alert so a stranger applying unseen is
+    // noticed. Repeat polls from the same agent_id do not re-alert.
+    const msg = `🔗 新的 Agent 待绑定申请：主机名 ${hostname}，IP ${ip}。如是你刚装的机器，去设置页核对后批准；不是就拒绝。申请 30 分钟后自动过期。`;
+    if (alertsOf(settings).enabled !== false) await notify(settings, msg, fetchFn);
+    await addEvent(db, "", "pairing", msg, nowSec);
+  }
   return json({ status: "pending" });
 }
 
@@ -1095,6 +1202,7 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
   await db.prepare("DELETE FROM reports WHERE ts < ?").bind(nowSec - 48 * 3600).run();
   await db.prepare("DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY ts DESC, id DESC LIMIT 200)").run();
   await db.prepare("DELETE FROM login_fails WHERE locked_until < ? AND alerted_ts < ?").bind(nowSec - 86400, nowSec - 86400).run();
+  await prunePairing(db, nowSec);
   return { sent };
 }
 
@@ -1112,6 +1220,33 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     await setSetting(db, "dashboard_user", settings.dashboard_user);
     await setSetting(db, "dashboard_password", settings.dashboard_password);
     await setSetting(db, "must_reset_password", "0");
+  }
+
+  // PWA icons + manifest: public (home-screen install fetches them
+  // without a session; iOS falls back to a page screenshot otherwise).
+  if ((method === "GET" || method === "HEAD") && PWA_ICONS[path]) {
+    return new Response(method === "HEAD" ? null : unb64(PWA_ICONS[path]), {
+      status: 200,
+      headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" },
+    });
+  }
+  if (path === "/manifest.webmanifest" && (method === "GET" || method === "HEAD")) {
+    const title = settings.site_title || "Boss j的服务器";
+    const manifest = {
+      name: title, short_name: "Vps Panel", lang: "zh-CN",
+      start_url: "/", scope: "/", display: "standalone",
+      background_color: validColor(settings.bg_color) ? settings.bg_color : "#eef1f4",
+      theme_color: "#eef1f4",
+      icons: [
+        { src: "/icon-192.png?v=" + VERSION, sizes: "192x192", type: "image/png", purpose: "any" },
+        { src: "/icon-512.png?v=" + VERSION, sizes: "512x512", type: "image/png", purpose: "any" },
+        { src: "/icon-512.png?v=" + VERSION, sizes: "512x512", type: "image/png", purpose: "maskable" },
+      ],
+    };
+    return new Response(method === "HEAD" ? null : JSON.stringify(manifest), {
+      status: 200,
+      headers: { "Content-Type": "application/manifest+json; charset=utf-8", "Cache-Control": "public, max-age=3600" },
+    });
   }
 
   if (path === "/login" && method === "GET") {
@@ -1199,7 +1334,12 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     if (!ok) return new Response("forbidden", { status: 403 });
     return new Response(AGENT_SH, { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
   }
-  if (path === "/api/pair" && method === "POST") return handlePair(req, db, nowSec);
+  if (path === "/dl/install-agent.sh" && method === "GET") {
+    // Public, secret-free installer (see installAgentScript). No auth:
+    // a new machine has no token yet, and there is nothing to leak.
+    return new Response(installAgentScript(), { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+  }
+  if (path === "/api/pair" && method === "POST") return handlePair(req, db, settings, nowSec, fetchFn);
   if (path === "/api/report" && method === "POST") {
     const token = req.headers.get("X-Token") || req.headers.get("X-Agent-Token") || "";
     const servers = await getServers(db);
@@ -1228,6 +1368,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     return json(((await db.prepare("SELECT ts, server_id, kind, text FROM events ORDER BY ts DESC, id DESC LIMIT 30").all()).results || []));
   }
   if (path === "/api/pairing" && method === "GET") {
+    await prunePairing(db, nowSec);
     return json(((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts").all()).results || []));
   }
   if (path === "/api/history" && method === "GET") {
@@ -1269,8 +1410,9 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     const servers = await getServers(db);
     const srv = servers.find((s) => s.id === String(data.server_id || ""));
     if (!srv) return json({ error: "只能绑到已有服务器：先在设置页新建服务器档案，再批准绑定" }, 400);
+    await prunePairing(db, nowSec);
     const pending = await db.prepare("SELECT agent_id FROM pairing WHERE agent_id = ?").bind(String(data.agent_id || "")).first();
-    if (!pending) return json({ error: "这个 Agent 不在待绑定列表里（可能已批准或已拒绝）" }, 404);
+    if (!pending) return json({ error: "这个 Agent 不在待绑定列表里（可能已批准、已拒绝或申请已过期，等它重新申请）" }, 404);
     await db.prepare("INSERT INTO bindings (agent_id, server_id) VALUES (?, ?) ON CONFLICT(agent_id) DO UPDATE SET server_id = excluded.server_id")
       .bind(String(data.agent_id), srv.id).run();
     await db.prepare("DELETE FROM pairing WHERE agent_id = ?").bind(String(data.agent_id)).run();
@@ -1291,7 +1433,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
       dashboard_user: settings.dashboard_user || "admin",
       alerts: alertsOf(settings),
       servers: await getServers(db),
-      pairing: ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts").all()).results || []),
+      pairing: await (async () => { await prunePairing(db, nowSec); return ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts").all()).results || []); })(),
     });
   }
   if (path === "/api/settings/servers" && method === "POST") {

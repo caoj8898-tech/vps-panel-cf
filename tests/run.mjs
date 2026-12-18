@@ -596,7 +596,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("await importBackup(raw,file.name)"), "file import reuses chunked import flow");
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
-    eq(VERSION, "v20261218.5", "single VERSION constant is v20261218.5");
+    eq(VERSION, "v20261218.7", "single VERSION constant is v20261218.7");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -672,6 +672,68 @@ async function main() {
       eq(fname, "vps-panel-cf-20261218-233805.json", "export filename format vps-panel-cf-YYYYMMDD-HHmmss.json");
     }
   }
+
+  // --- add-server flow: public install script + pairing security ---
+  {
+    const env15 = makeEnv();
+    const { auth: auth15 } = await setupAdmin(env15, "Install!Pass1");
+    const created = await req(env15, "/api/settings/servers", { method: "POST", headers: auth15, body: { id: "newbox", name: "新机器", quota_gb: 1000 } });
+    const secretToken = created.json.server.token;
+    // public install script: no auth, no secrets, empty TOKEN, embedded agent
+    const inst = await req(env15, "/dl/install-agent.sh");
+    eq(inst.status, 200, "install script public without auth");
+    ok(inst.text.startsWith("#!/usr/bin/env bash"), "install script is bash");
+    ok(!inst.text.includes(secretToken), "install script contains no server token");
+    ok(!inst.text.includes("Install!Pass1"), "install script contains no panel password");
+    ok(/^TOKEN=$/m.test(inst.text), "install script writes TOKEN= empty");
+    ok(inst.text.includes('PANEL_URL=$PANEL_URL') && inst.text.includes("${1:-}"), "install script takes panel URL arg");
+    ok(inst.text.includes('DEST="/opt/vps-agent"') && inst.text.includes("$DEST/agent.sh") && inst.text.includes("vps-agent.service") && inst.text.includes("systemctl restart vps-agent"), "install script installs agent + systemd service");
+    const a = inst.text.indexOf("<<'VPS_AGENT_SH_EOF'\n") + 21;
+    const b = inst.text.indexOf("\nVPS_AGENT_SH_EOF");
+    eq(inst.text.slice(a, b + 1), AGENT_SH, "install script embeds exact agent.sh");
+    // settings UI: install card, origin command, copy, no token display
+    ok(SETTINGS_HTML.includes('id="install_card"') && SETTINGS_HTML.includes('id="install_cmd"') && SETTINGS_HTML.includes('id="install_copy"'), "settings has install card + copy button");
+    ok(SETTINGS_HTML.includes("location.origin") && SETTINGS_HTML.includes("/dl/install-agent.sh | bash -s -- "), "install command auto-fills panel origin");
+    ok(SETTINGS_HTML.includes("showInstall(d.server.id,d.server.name)"), "create server shows install card");
+    ok(!SETTINGS_HTML.includes("esc(s.token"), "settings no longer displays server token");
+    ok(SETTINGS_HTML.includes("pairTime(p.first_ts)") && SETTINGS_HTML.includes("申请于"), "pairing list shows hostname/IP/time");
+    // new pairing request pushes alert once; repeat poll does not re-alert
+    const pushes = [];
+    const fakeFetch = async (url, init) => { pushes.push(String(init?.body || "")); return new Response("ok"); };
+    await req(env15, "/api/settings/alerts", { method: "POST", headers: auth15, body: { enabled: true, telegram: { bot_token: "tok", chat_id: "42" } } });
+    const pair1 = await req(env15, "/api/pair", { method: "POST", headers: { "CF-Connecting-IP": "203.0.113.50" }, body: { agent_id: "agent-newbox-01", hostname: "newbox-host" }, fetchFn: fakeFetch });
+    eq(pair1.json.status, "pending", "new agent pairing pending");
+    ok(!("token" in pair1.json), "pending pairing returns no token");
+    eq(pushes.length, 1, "new pairing request pushes one alert");
+    ok(decodeURIComponent(pushes[0]).includes("newbox-host") && decodeURIComponent(pushes[0]).includes("203.0.113.50"), "pairing alert has hostname + IP");
+    await req(env15, "/api/pair", { method: "POST", headers: { "CF-Connecting-IP": "203.0.113.50" }, body: { agent_id: "agent-newbox-01", hostname: "newbox-host" }, now: T0 + 60, fetchFn: fakeFetch });
+    eq(pushes.length, 1, "repeat pairing poll does not re-alert");
+    // token only to the approved agent_id; another agent_id gets nothing
+    const stranger = await req(env15, "/api/pair", { method: "POST", headers: { "CF-Connecting-IP": "203.0.113.51" }, body: { agent_id: "agent-stranger-1", hostname: "stranger" }, now: T0 + 70, fetchFn: fakeFetch });
+    ok(!("token" in stranger.json), "stranger pairing gets no token before approval");
+    await req(env15, "/api/pairing/approve", { method: "POST", headers: auth15, body: { agent_id: "agent-newbox-01", server_id: "newbox" }, now: T0 + 80 });
+    const bound = await req(env15, "/api/pair", { method: "POST", headers: { "CF-Connecting-IP": "203.0.113.50" }, body: { agent_id: "agent-newbox-01", hostname: "newbox-host" }, now: T0 + 90, fetchFn: fakeFetch });
+    eq(bound.json.token, secretToken, "approved agent_id receives server token");
+    const stranger2 = await req(env15, "/api/pair", { method: "POST", headers: { "CF-Connecting-IP": "203.0.113.51" }, body: { agent_id: "agent-stranger-1", hostname: "stranger" }, now: T0 + 100, fetchFn: fakeFetch });
+    ok(!("token" in stranger2.json), "other agent_id still gets no token after approval");
+    // expiry: stranger request from T0+70 is gone after 30min, approve fails
+    const listAfter = await req(env15, "/api/pairing", { headers: auth15, now: T0 + 70 + 1801 });
+    eq(listAfter.json.length, 0, "pending pairing expires after 30min");
+    const lateApprove = await req(env15, "/api/pairing/approve", { method: "POST", headers: auth15, body: { agent_id: "agent-stranger-1", server_id: "newbox" }, now: T0 + 70 + 1801 });
+    eq(lateApprove.status, 404, "expired pairing cannot be approved");
+    // cron also prunes expired pairing
+    await req(env15, "/api/pair", { method: "POST", headers: { "CF-Connecting-IP": "203.0.113.52" }, body: { agent_id: "agent-cron-expire", hostname: "cronhost" }, now: T0 + 2000, fetchFn: fakeFetch });
+    await runCron(env15, T0 + 2000 + 1801, fakeFetch);
+    const listCron = await req(env15, "/api/pairing", { headers: auth15, now: T0 + 2000 + 1801 });
+    eq(listCron.json.length, 0, "cron prunes expired pairing");
+    // rate limit: >10 pair hits/min/IP -> 429
+    let lastStatus = 0;
+    for (let i = 0; i < 11; i++) {
+      const r = await req(env15, "/api/pair", { method: "POST", headers: { "CF-Connecting-IP": "203.0.113.99" }, body: { agent_id: "agent-flood-" + i, hostname: "flood" }, now: T0 + 5000, fetchFn: fakeFetch });
+      lastStatus = r.status;
+    }
+    eq(lastStatus, 429, "pairing rate limit 10/min/IP");
+  }
   // --- embedded page scripts must parse as browser JS (escaping regression) ---
   {
     const pages = { dashboard: DASHBOARD_HTML, login: LOGIN_HTML, settings: SETTINGS_HTML, setup: SETUP_HTML };
@@ -696,6 +758,28 @@ async function main() {
     let onchangeOk = true;
     try { new Function(onchange); } catch { onchangeOk = false; }
     ok(onchangeOk && onchange.includes("st_f_alive_oracle"), "sw() onchange handler parses and targets st_ label", onchange);
+  }
+  // --- PWA icons + manifest (old server-tower style, public routes) ---
+  {
+    const envPwa = makeEnv(); // no login: home-screen install is unauthenticated
+    const pngSize = (buf) => [buf.readUInt32BE(16), buf.readUInt32BE(20)];
+    for (const [path, size] of [["/icon-512.png", 512], ["/icon-192.png", 192], ["/apple-touch-icon.png", 180], ["/favicon.ico", 64], ["/favicon.png", 64]]) {
+      const r = await handleFetch(new Request("https://vpspanel.example" + path), envPwa, fetch, T0);
+      const buf = Buffer.from(await r.arrayBuffer());
+      ok(r.status === 200 && (r.headers.get("Content-Type") || "").includes("image/png"), "PWA icon route " + path + " 200 image/png unauthenticated");
+      ok(buf.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) && pngSize(buf)[0] === size && pngSize(buf)[1] === size,
+        "PWA icon " + path + " is " + size + "x" + size + " PNG");
+    }
+    const man = await req(envPwa, "/manifest.webmanifest");
+    ok(man.status === 200 && (man.headers.get("Content-Type") || "").includes("application/manifest+json"), "manifest route content-type");
+    ok(man.json && man.json.display === "standalone" && man.json.start_url === "/" && man.json.icons.length === 3
+      && man.json.icons.some((i) => i.sizes === "512x512" && i.purpose === "maskable")
+      && man.json.icons.some((i) => i.sizes === "192x192"), "manifest valid standalone + 192/512/maskable icons");
+    for (const [name, html] of [["dashboard", DASHBOARD_HTML], ["login", LOGIN_HTML], ["settings", SETTINGS_HTML], ["setup", SETUP_HTML]]) {
+      ok(html.includes('rel="manifest"') && html.includes("/manifest.webmanifest")
+        && html.includes("apple-touch-icon") && html.includes("/apple-touch-icon.png?v=__VERSION__")
+        && html.includes("/favicon.ico?v=__VERSION__"), name + " head has manifest + apple-touch-icon + favicon");
+    }
   }
   // --- worker default export shape ---
   ok(typeof worker.fetch === "function" && typeof worker.scheduled === "function", "default export fetch+scheduled");
