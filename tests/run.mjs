@@ -4,6 +4,8 @@ import { FakeD1 } from "./fake-d1.mjs";
 import worker, { handleFetch, runCron, periodKey, aliveDays, hashPassword, verifyPassword, agentSha, AGENT_SH } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
+import { SETTINGS_HTML, SETUP_HTML } from "../src/settings-ui.js";
 
 let pass = 0, fail = 0;
 function ok(cond, name, extra = "") {
@@ -412,7 +414,12 @@ async function main() {
     const sp7 = await req(env7, "/settings", { headers: auth7 });
     ok(sp7.text.includes("setPointerCapture") && sp7.text.includes("pointerdown"), "settings switch knob draggable");
     const home7 = await req(env7, "/", { headers: auth7 });
-    ok(home7.text.includes("h1::after"), "narrow-screen header wrap CSS");
+    ok(!home7.text.includes("h1::after") && home7.text.includes("gearbtn"), "header old layout + gear, no wrap CSS");
+    ok(home7.text.indexOf("gearbtn") < home7.text.indexOf("sortBtn") && home7.text.indexOf("sortBtn") < home7.text.indexOf("cmpBtn"), "gear far right (float order)");
+    ok(!home7.text.includes("logoutBtn") && !home7.text.includes("footbtn"), "no logout/footer buttons on home");
+    ok(sp7.text.includes("退出登录") && sp7.text.includes("function logout"), "logout inside settings");
+    ok(sp7.text.includes("edgeSwipe") && sp7.text.includes("cubic-bezier(.32,.72,.35,1)") && sp7.text.includes("0.55"), "settings swipe-back animation");
+    ok(sp7.text.includes("‹ 返回"), "settings back button");
 
     // cron at 2-minute cadence: offline once, dedupe, recovery once
     await req(env7, "/api/settings/alerts", { method: "POST", headers: auth7, body: { enabled: true, offline_minutes: 5, webhook_url: "https://hook.example/x" } });
@@ -500,6 +507,31 @@ async function main() {
     eq(raceList.json.servers.filter((x) => x.id === "race").length, 1, "race leaves exactly one archive");
     const winner = (rA.status === 200 ? rA : rB).json.server;
     eq(raceList.json.servers[0].token, winner.token, "race winner token not overwritten");
+  }
+  // --- embedded page scripts must parse as browser JS (escaping regression) ---
+  {
+    const pages = { dashboard: DASHBOARD_HTML, login: LOGIN_HTML, settings: SETTINGS_HTML, setup: SETUP_HTML };
+    for (const [name, html] of Object.entries(pages)) {
+      const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+      if (name === "dashboard" || name === "settings") ok(scripts.length >= 1, name + " page has embedded script");
+      for (const sc of scripts) {
+        let parsed = true;
+        try { new Function(sc); } catch { parsed = false; }
+        ok(parsed, name + " embedded script parses");
+      }
+      const handlers = [...html.split("<script")[0].matchAll(/ on\w+="([^"]*)"/g)].map((m) => m[1]);
+      let handlersOk = true;
+      for (const h of handlers) { try { new Function(h); } catch { handlersOk = false; } }
+      ok(handlersOk, name + " inline handlers parse (" + handlers.length + ")");
+    }
+    // sw() generated onchange handler must itself parse and target st_<id>
+    const settingsScript = [...SETTINGS_HTML.matchAll(/<script>([\s\S]*?)<\/script>/g)][0][1];
+    const swFn = new Function(settingsScript.split("async function load")[0] + ";return sw;")();
+    const swHtml = swFn("f_alive_oracle", true);
+    const onchange = (swHtml.match(/onchange="([^"]*)"/) || [])[1] || "";
+    let onchangeOk = true;
+    try { new Function(onchange); } catch { onchangeOk = false; }
+    ok(onchangeOk && onchange.includes("st_f_alive_oracle"), "sw() onchange handler parses and targets st_ label", onchange);
   }
   // --- worker default export shape ---
   ok(typeof worker.fetch === "function" && typeof worker.scheduled === "function", "default export fetch+scheduled");

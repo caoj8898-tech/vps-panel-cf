@@ -13,7 +13,7 @@ input,select,textarea{width:100%;padding:9px;border:1px solid #d5dae0;border-rad
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0 14px}
 button{border:0;border-radius:9px;background:#2563eb;color:#fff;font-size:14px;padding:9px 16px;cursor:pointer;margin:12px 8px 0 0}
 button.ghost{background:#fff;color:#2563eb;border:1px solid #c9d8e6}button.danger{background:#dc2626}
-a{color:#2563eb;text-decoration:none}.row{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:8px 0;border-top:1px dashed #edf1f4}
+a{color:#2563eb;text-decoration:none}.backbtn{font-size:20px;font-weight:400;padding:8px 6px 8px 2px;white-space:nowrap}.row{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:8px 0;border-top:1px dashed #edf1f4}
 .msg{font-size:13px;color:#1d9e5f;min-height:18px}.err{color:#d33}
 .swstate{color:#8a97a5;font-size:13px;margin-left:auto}.swrow .switch{margin-left:8px}.switch{position:relative;width:51px;height:31px;flex:none;cursor:pointer;touch-action:none;-webkit-tap-highlight-color:transparent}
 .switch.dragging .knob,.switch.dragging .track{transition:none}
@@ -28,7 +28,7 @@ a{color:#2563eb;text-decoration:none}.row{display:flex;align-items:center;gap:10
 small{color:#8a97a5}code{word-break:break-all}
 @media(prefers-color-scheme:dark){body{background:#000;color:#e5e5ea}.card{background:#1c1c1e;border-color:#38383a}input,select,textarea{background:#2c2c2e;border-color:#38383a;color:#fff}label{color:#aeaeb2}button.ghost{background:#1c1c1e}.srv{border-color:#38383a}}
 </style></head><body><div class="wrap">
-<h1><a href="/">‹ 返回</a> 设置</h1><div class="msg" id="msg"></div>
+<h1><a class="backbtn" href="/">‹ 返回</a> 设置</h1><div class="msg" id="msg"></div>
 
 <div class="card"><h2>待绑定的 Agent</h2><div id="pairing">加载中…</div>
 <small>批准时只能绑到已有服务器；没有档案先在下面「新建服务器」建档，再回来批准。</small></div>
@@ -67,7 +67,7 @@ small{color:#8a97a5}code{word-break:break-all}
 <div><label>用户名</label><input id="p_user"></div>
 <div><label>当前密码</label><input id="p_cur" type="password" autocomplete="current-password"></div>
 <div><label>新密码（支持特殊符号）</label><input id="p_new" type="password" autocomplete="new-password"></div></div>
-<button onclick="savePassword()">修改登录账号</button></div>
+<button onclick="savePassword()">修改登录账号</button><button class="ghost" onclick="logout()">退出登录</button></div>
 
 <div class="card"><h2>备份导出 / 导入</h2>
 <button class="ghost" onclick="exportBackup()">导出备份 JSON</button>
@@ -82,7 +82,7 @@ function msg(t,err){var m=document.getElementById("msg");m.textContent=t;m.class
 function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}
 async function api(path,opt){var r=await fetch(path,opt||{});var d=await r.json().catch(function(){return{};});if(!r.ok)throw new Error(d.error||("请求失败 "+r.status));return d;}
 function post(path,body){return api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});}
-function sw(id,on){return '<span class="swstate" id="st_'+id+'">'+(on?"开启":"关闭")+'</span><label class="switch"><input type="checkbox" id="'+id+'"'+(on?" checked":"")+' onchange="document.getElementById(\'st_'+id+'\').textContent=this.checked?\'开启\':\'关闭\'"><span class="track"></span><span class="knob"></span></label>';}
+function sw(id,on){return '<span class="swstate" id="st_'+id+'">'+(on?"开启":"关闭")+'</span><label class="switch"><input type="checkbox" id="'+id+'"'+(on?" checked":"")+' onchange="document.getElementById(\\'st_'+id+'\\').textContent=this.checked?\\'开启\\':\\'关闭\\'"><span class="track"></span><span class="knob"></span></label>';}
 async function load(){
  DATA=await api("/api/settings");
  document.getElementById("s_title").value=DATA.site_title||"";
@@ -225,6 +225,102 @@ document.addEventListener("click",function(ev){
  // The pointer handler above already toggled; stop the label default toggle.
  if(ev.target.closest&&ev.target.closest(".switch"))ev.preventDefault();
 },true);
+// 左边缘右滑返回首页：与详情/对比页同一套 iOS 跟手动画
+// (1:1 跟手、底下首页视差 -30%→0、遮罩 .25→0、松手过四成宽或
+//  速度 >0.55px/ms 顺势退出、280ms cubic-bezier(.32,.72,.35,1)、
+//  竖滑意图取消、动画后抑制误触点击)。设置是独立页，动画滑出后跳首页。
+var swipeBusy=false,edgeSwipe=null,swipeSuppressClickUntil=0;
+document.addEventListener("click",function(e){
+ if(Date.now()<swipeSuppressClickUntil){e.preventDefault();e.stopPropagation();}
+},true);
+function swipeSetX(g,dx){
+ var p=Math.max(0,Math.min(1,dx/g.W));
+ g.wrap.style.transform="translate3d("+dx+"px,0,0)";
+ g.home.style.transform="translateX("+(-30+30*p)+"%)";
+ g.dim.style.opacity=(0.25*(1-p)).toFixed(3);
+}
+function swipeSetup(g){
+ var wrap=document.querySelector(".wrap");
+ var cs=getComputedStyle(document.body);
+ g.wrap=wrap;g.W=window.innerWidth||document.documentElement.clientWidth;
+ var home=document.createElement("div");
+ home.style.cssText="position:fixed;top:0;left:0;right:0;bottom:0;z-index:40;pointer-events:none;will-change:transform;padding:20px 18px;background:"+cs.backgroundColor;
+ home.innerHTML='<div style="font-size:17px;font-weight:600;color:#3a4656">__SITE_TITLE__</div>';
+ var dim=document.createElement("div");
+ dim.style.cssText="position:fixed;top:0;left:0;right:0;bottom:0;background:#000;opacity:.25;z-index:41;pointer-events:none;will-change:opacity";
+ g.home=home;g.dim=dim;
+ document.body.appendChild(home);document.body.appendChild(dim);
+ document.body.style.overflowX="hidden";
+ wrap.style.position="relative";wrap.style.zIndex="42";
+ wrap.style.background=cs.backgroundColor;
+ wrap.style.boxShadow="-12px 0 24px rgba(0,0,0,.18)";
+ wrap.style.willChange="transform";
+ swipeSetX(g,0);
+}
+function swipeCleanup(g,goHome){
+ if(!g||g.cleaned)return;g.cleaned=true;
+ if(goHome){location.href="/";return;}
+ try{
+  if(g.dim&&g.dim.parentNode)g.dim.parentNode.removeChild(g.dim);
+  if(g.home&&g.home.parentNode)g.home.parentNode.removeChild(g.home);
+  if(g.wrap){g.wrap.style.position="";g.wrap.style.zIndex="";g.wrap.style.background="";g.wrap.style.boxShadow="";g.wrap.style.willChange="";g.wrap.style.transform="";g.wrap.style.transition="";}
+  document.body.style.overflowX="";
+ }catch(err){}
+ edgeSwipe=null;swipeBusy=false;
+}
+function swipeFinish(g,goHome){
+ swipeSuppressClickUntil=Date.now()+400;
+ var done=false;
+ function fin(){if(!done){done=true;swipeCleanup(g,goHome);}}
+ try{
+  var tr="transform .28s cubic-bezier(.32,.72,.35,1)";
+  g.wrap.style.transition=tr;g.home.style.transition=tr;g.dim.style.transition="opacity .28s";
+  g.wrap.addEventListener("transitionend",fin);
+  swipeSetX(g,goHome?g.W:0);
+  setTimeout(fin,340);
+ }catch(err){fin();}
+}
+document.addEventListener("touchstart",function(e){
+ if(swipeBusy||edgeSwipe)return;
+ if(e.touches.length!==1)return;
+ var t=e.touches[0];
+ if(!t||t.clientX>24)return;
+ edgeSwipe={id:t.identifier,x0:t.clientX,y0:t.clientY,dx:0,locked:false,samples:[{x:t.clientX,t:Date.now()}]};
+},{passive:true});
+document.addEventListener("touchmove",function(e){
+ var g=edgeSwipe;if(!g)return;
+ var t=null;
+ for(var i=0;i<e.touches.length;i++)if(e.touches[i].identifier===g.id)t=e.touches[i];
+ if(!t)return;
+ var dx=t.clientX-g.x0,dy=t.clientY-g.y0;
+ if(!g.locked){
+  if(Math.abs(dy)>10&&Math.abs(dy)>=Math.abs(dx)){edgeSwipe=null;return;}
+  if(dx<=10||dx<=Math.abs(dy))return;
+  try{g.locked=true;swipeBusy=true;swipeSetup(g);}catch(err){swipeCleanup(g,false);return;}
+ }
+ if(e.cancelable)e.preventDefault();
+ g.dx=Math.max(0,Math.min(g.W,dx));
+ g.samples.push({x:t.clientX,t:Date.now()});
+ while(g.samples.length>2&&Date.now()-g.samples[0].t>120)g.samples.shift();
+ try{swipeSetX(g,g.dx);}catch(err){swipeCleanup(g,false);}
+},{passive:false});
+function swipeEnd(e,cancelled){
+ var g=edgeSwipe;if(!g)return;
+ var t=null;
+ for(var i=0;i<e.changedTouches.length;i++)if(e.changedTouches[i].identifier===g.id)t=e.changedTouches[i];
+ if(!t)return;
+ if(!g.locked){edgeSwipe=null;return;}
+ edgeSwipe=null;
+ g.dx=Math.max(0,Math.min(g.W,t.clientX-g.x0));
+ g.samples.push({x:t.clientX,t:Date.now()});
+ while(g.samples.length>1&&Date.now()-g.samples[0].t>120)g.samples.shift();
+ var v=0,s=g.samples;
+ if(s.length>=2&&s[s.length-1].t>s[0].t)v=(s[s.length-1].x-s[0].x)/(s[s.length-1].t-s[0].t);
+ swipeFinish(g,!cancelled&&(g.dx>g.W*0.4||v>0.55));
+}
+document.addEventListener("touchend",function(e){swipeEnd(e,false);},{passive:true});
+document.addEventListener("touchcancel",function(e){swipeEnd(e,true);},{passive:true});
+function logout(){fetch("/logout",{method:"POST"}).then(function(){location.href="/login";});}
 load().catch(function(e){msg(e.message,1);});
 </script></body></html>`;
 
