@@ -6,8 +6,8 @@ export const SETTINGS_HTML = `<!DOCTYPE html>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="__SITE_TITLE__">
-<meta name="application-name" content="__SITE_TITLE__">
+<meta name="apple-mobile-web-app-title" content="__APP_NAME__">
+<meta name="application-name" content="__APP_NAME__">
 <meta name="theme-color" content="#eef1f4">
 <link rel="manifest" href="/manifest.webmanifest?v=__VERSION__">
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=__VERSION__">
@@ -81,10 +81,10 @@ small{color:#8a97a5}code{word-break:break-all}
 
 <div class="card"><h2>外观</h2><div class="grid">
 <div><label>面板标题</label><input id="s_title"></div>
-<div><label>背景颜色（如 #eef1f4）</label><input id="s_bg" type="color" oninput="document.body.style.background=this.value"></div></div>
+<div><label>背景颜色（如 #eef1f4）</label><input id="s_bg" type="color" oninput="if(document.documentElement.getAttribute('data-theme')!=='dark')document.body.style.background=this.value"></div></div>
 <button onclick="saveAppearance()">保存外观</button>
 <div class="msg" id="appearance_msg"></div>
-<small>选颜色时本页立刻预览，保存后首页/详情/对比都用这个背景，深色模式下也生效。</small></div>
+<small>选颜色时本页立刻预览，保存后白天（北京时间 07:00-18:00）首页/详情/对比都用这个背景；夜间 18:00-07:00 自动整页深色，不用手动切。</small></div>
 
 <div class="card"><h2>登录账号</h2><div class="grid">
 <div><label>用户名</label><input id="p_user"></div>
@@ -201,7 +201,7 @@ async function rotateToken(id){if(!confirm("换 Token 后旧 Token 立即失效�
 async function deleteServer(id){if(!confirm("删除服务器 "+id+"？它的历史数据也会删。"))return;try{await api("/api/settings/servers/"+encodeURIComponent(id),{method:"DELETE"});msg("已删除 "+id);load();}catch(e){msg(e.message,1);}}
 async function saveAlerts(){try{await post("/api/settings/alerts",{enabled:c("a_enabled"),offline_minutes:Number(v("a_offline")||5),traffic_thresholds:v("a_thresholds").split(",").map(function(x){return Number(x.trim());}).filter(function(x){return x>0;}),telegram:{bot_token:v("a_tg_token").trim(),chat_id:v("a_tg_chat").trim()},serverchan_sendkey:v("a_sckey").trim(),webhook_url:v("a_webhook").trim()});msg("告警设置已保存");}catch(e){msg(e.message,1);}}
 async function testAlerts(){try{msg("正在发送测试推送…");var d=await post("/api/settings/alerts/test",{});if(d.error)throw new Error(d.error);msg("测试推送已发送："+(d.channels.join("、")||"没有配置任何通道"));}catch(e){msg("测试推送失败："+e.message,1);}}
-async function saveAppearance(){try{await post("/api/settings/appearance",{site_title:v("s_title"),bg_color:v("s_bg")});document.body.style.background=v("s_bg");var m=document.getElementById("appearance_msg");if(m){m.textContent="外观已保存，背景已生效";m.className="msg";}msg("外观已保存，背景已生效");}catch(e){var m2=document.getElementById("appearance_msg");if(m2){m2.textContent="保存失败："+e.message;m2.className="msg err";}msg(e.message,1);}}
+async function saveAppearance(){try{await post("/api/settings/appearance",{site_title:v("s_title"),bg_color:v("s_bg")});if(document.documentElement.getAttribute("data-theme")!=="dark")document.body.style.background=v("s_bg");document.documentElement.style.setProperty("--panel-bg",v("s_bg"));var m=document.getElementById("appearance_msg");if(m){m.textContent="外观已保存，背景已生效";m.className="msg";}msg("外观已保存，背景已生效");}catch(e){var m2=document.getElementById("appearance_msg");if(m2){m2.textContent="保存失败："+e.message;m2.className="msg err";}msg(e.message,1);}}
 async function savePassword(){try{await post("/api/settings/password",{username:v("p_user"),current_password:v("p_cur"),new_password:v("p_new")});msg("登录账号已修改，下次登录用新密码");}catch(e){msg(e.message,1);}}
 async function exportBackup(){
  try{
@@ -418,8 +418,8 @@ export const SETUP_HTML = `<!DOCTYPE html>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="__SITE_TITLE__">
-<meta name="application-name" content="__SITE_TITLE__">
+<meta name="apple-mobile-web-app-title" content="__APP_NAME__">
+<meta name="application-name" content="__APP_NAME__">
 <meta name="theme-color" content="#eef1f4">
 <link rel="manifest" href="/manifest.webmanifest?v=__VERSION__">
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=__VERSION__">

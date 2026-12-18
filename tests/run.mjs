@@ -1,11 +1,12 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, VERSION, importData } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, VERSION, importData, siteTitle } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
 import { SETTINGS_HTML, SETUP_HTML } from "../src/settings-ui.js";
+import { beijingThemeName, THEME_CSS } from "../src/theme.js";
 
 let pass = 0, fail = 0;
 function ok(cond, name, extra = "") {
@@ -596,7 +597,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("await importBackup(raw,file.name)"), "file import reuses chunked import flow");
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
-    eq(VERSION, "v20261218.10", "single VERSION constant is v20261218.10");
+    eq(VERSION, "v20261218.13", "single VERSION constant is v20261218.13");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -612,7 +613,7 @@ async function main() {
     const capFetch = async (url, init) => { sentBodies.push(String(init?.body || "")); return new Response("ok"); };
     const st = { site_title: "Boss j的服务器", alerts: JSON.stringify({ enabled: true, telegram: { bot_token: "t", chat_id: "1" }, webhook_url: "https://hook.example/x" }) };
     await notify(st, "🔴 离线告警：DD 已离线", capFetch);
-    ok(sentBodies.length === 2 && sentBodies.every((b) => decodeURIComponent(b.replace(/\+/g, " ")).includes("[Boss j的服务器]")), "notify prefixes panel title on all channels", sentBodies.join(" | ").slice(0, 200));
+    ok(sentBodies.length === 2 && sentBodies.every((b) => decodeURIComponent(b.replace(/\+/g, " ")).includes("[Boss j的服务器cf]")), "notify prefixes panel title on all channels", sentBodies.join(" | ").slice(0, 200));
     sentBodies.length = 0;
     await notify({ ...st, site_title: "另一个面板" }, "测试", capFetch);
     ok(sentBodies.every((b) => decodeURIComponent(b.replace(/\+/g, " ")).includes("[另一个面板]")), "notify prefix follows settings title");
@@ -629,9 +630,9 @@ async function main() {
     const save = await req(env13, "/api/settings/appearance", { method: "POST", headers: auth13, body: { site_title: "Boss j的服务器", bg_color: "#ffcc00" } });
     eq(save.status, 200, "appearance save ok");
     const home1 = await req(env13, "/", { headers: auth13 });
-    ok(home1.text.includes("background: #ffcc00") && home1.text.includes('<body style="background:#ffcc00">'), "home body uses saved bg (inline, beats dark rule)");
+    ok(home1.text.includes("--panel-bg:#ffcc00") && !home1.text.includes('<body style="background:'), "home custom bg via theme var, no inline body bg (no mixed theme)");
     const set1 = await req(env13, "/settings", { headers: auth13 });
-    ok(set1.text.includes('<body style="background:#ffcc00">'), "settings body uses saved bg");
+    ok(set1.text.includes("--panel-bg:#ffcc00") && !set1.text.includes('<body style="background:'), "settings custom bg via theme var, no inline body bg");
     const api13 = await req(env13, "/api/settings", { headers: auth13 });
     eq(api13.json.bg_color, "#ffcc00", "bg color persists after reload");
     ok(SETTINGS_HTML.includes("appearance_msg") && SETTINGS_HTML.includes("document.body.style.background=this.value"), "appearance live preview + local feedback");
@@ -772,8 +773,8 @@ async function main() {
     }
     const man = await req(envPwa, "/manifest.webmanifest");
     ok(man.status === 200 && (man.headers.get("Content-Type") || "").includes("application/manifest+json"), "manifest route content-type");
-    eq(man.json.name, "Boss j的服务器", "manifest default name is site title");
-    eq(man.json.short_name, "Boss j的服务器", "manifest default short_name is site title, not generic");
+    eq(man.json.name, "Boss j的服务器cf", "manifest default name is Boss j的服务器cf");
+    eq(man.json.short_name, "Boss j的服务器cf", "manifest default short_name is Boss j的服务器cf");
     ok((man.headers.get("Cache-Control") || "").includes("no-cache"), "manifest not stale-cached after title change");
     const apple = await handleFetch(new Request("https://vpspanel.example/apple-touch-icon.png"), envPwa, fetch, T0);
     const appleBuf = Buffer.from(await apple.arrayBuffer());
@@ -783,12 +784,12 @@ async function main() {
     const { auth: authPwa } = await setupAdmin(envPwa, "PwaPass1!");
     await req(envPwa, "/api/settings/appearance", { method: "POST", headers: authPwa, body: { site_title: "自定义面板名", bg_color: "#eef1f4" } });
     const manCustom = await req(envPwa, "/manifest.webmanifest");
-    eq(manCustom.json.name, "自定义面板名", "manifest name follows custom site_title");
-    eq(manCustom.json.short_name, "自定义面板名", "manifest short_name follows custom site_title");
+    eq(manCustom.json.name, "自定义面板名", "manifest name is exactly custom site_title (preserved, no cf appended)");
+    eq(manCustom.json.short_name, "自定义面板名", "manifest short_name is exactly custom site_title");
     for (const [path, headers] of [["/", authPwa], ["/settings", authPwa], ["/login", {}]]) {
       const page = await req(envPwa, path, { headers });
       ok(page.text.includes('name="apple-mobile-web-app-title" content="自定义面板名"'),
-        path + " apple-mobile-web-app-title follows custom site_title");
+        path + " apple-mobile-web-app-title is exactly custom site_title");
       ok(page.text.includes("<title>自定义面板名</title>")
         && page.text.includes('name="application-name" content="自定义面板名"')
         && page.text.includes("/manifest.webmanifest?v="),
@@ -800,10 +801,31 @@ async function main() {
       const envFresh = makeEnv();
       for (const path of ["/login", "/setup"]) {
         const page = await req(envFresh, path);
-        ok(page.text.includes("<title>Boss j的服务器</title>")
-          && page.text.includes('name="apple-mobile-web-app-title" content="Boss j的服务器"'),
-          path + " default title/apple title is Boss j的服务器");
+        ok(page.text.includes("<title>Boss j的服务器cf</title>")
+          && page.text.includes('name="apple-mobile-web-app-title" content="Boss j的服务器cf"')
+          && !page.text.includes("Boss j的服务器cfcf"),
+          path + " fresh default title+apple title Boss j的服务器cf, no double cf");
       }
+    }
+    eq(siteTitle({}), "Boss j的服务器cf", "fresh default site title is Boss j的服务器cf");
+    eq(siteTitle({ site_title: "Boss j的服务器" }), "Boss j的服务器cf", "old default title migrates to Boss j的服务器cf");
+    eq(siteTitle({ site_title: "我的面板" }), "我的面板", "custom title preserved");
+    eq(siteTitle({ site_title: "Boss j的服务器cf" }), "Boss j的服务器cf", "new default unchanged, no double cf");
+    {
+      // Existing panel still on old default: header/settings/alerts all show cf title.
+      const envOld = makeEnv();
+      const { auth: authOld } = await setupAdmin(envOld, "OldPass1!");
+      await req(envOld, "/api/settings/appearance", { method: "POST", headers: authOld, body: { site_title: "Boss j的服务器", bg_color: "#eef1f4" } });
+      const stOld = await req(envOld, "/api/settings", { headers: authOld });
+      eq(stOld.json.site_title, "Boss j的服务器cf", "settings API migrates old default title");
+      const homeOld = await req(envOld, "/", { headers: authOld });
+      ok(homeOld.text.includes("<title>Boss j的服务器cf</title>") && homeOld.text.includes("Boss j的服务器cf"), "home header/title migrated to cf");
+      const manOld = await req(envOld, "/manifest.webmanifest");
+      eq(manOld.json.name, "Boss j的服务器cf", "home-screen name migrated, no double cf");
+      const bodies = [];
+      await notify({ site_title: "Boss j的服务器", alerts: JSON.stringify({ enabled: true, webhook_url: "https://hook.example/x" }) },
+        "离线提醒", async (u, init) => { bodies.push(init.body); return { ok: true, status: 200 }; });
+      ok(decodeURIComponent(bodies[0].replace(/\+/g, " ")).includes("[Boss j的服务器cf]"), "alert prefix uses migrated cf title");
     }
     ok(man.json && man.json.display === "standalone" && man.json.start_url === "/" && man.json.icons.length === 2
       && man.json.icons.every((i) => i.purpose === "any")
@@ -817,7 +839,28 @@ async function main() {
   // --- worker default export shape ---
   ok(typeof worker.fetch === "function" && typeof worker.scheduled === "function", "default export fetch+scheduled");
 
-  console.log(`\n${pass} passed, ${fail} failed`);
+    // --- Beijing-time coherent theme (07-18 light / 18-07 dark) ---
+  {
+    eq(beijingThemeName(Date.UTC(2026, 11, 18, 9, 20)), "light", "17:20 Beijing is light");
+    eq(beijingThemeName(Date.UTC(2026, 11, 18, 10, 0)), "dark", "18:00 Beijing is dark");
+    eq(beijingThemeName(Date.UTC(2026, 11, 18, 22, 59)), "dark", "06:59 Beijing is dark");
+    eq(beijingThemeName(Date.UTC(2026, 11, 18, 23, 0)), "light", "07:00 Beijing is light");
+    ok(THEME_CSS.includes('html[data-theme="light"] .card{background:#fff !important'), "light theme white cards");
+    ok(THEME_CSS.includes('html[data-theme="dark"] .card{background:#1c1c1e'), "dark theme dark cards");
+    ok(THEME_CSS.includes('html[data-theme="light"] h1{color:#3a4656 !important}'), "light theme dark title (not white-on-light)");
+    ok(THEME_CSS.includes('html[data-theme="light"] body{background:var(--panel-bg)'), "light theme custom bg");
+    ok(THEME_CSS.includes('html[data-theme="dark"] body{background:#000 !important}'), "dark theme black bg");
+    const envT = makeEnv();
+    const { auth: authT } = await setupAdmin(envT, "ThemePass1!");
+    for (const path of ["/", "/settings"]) {
+      const pg = await req(envT, path, { headers: authT });
+      ok(pg.text.includes("data-theme") && pg.text.includes("setInterval(apply,30000)"), path + " auto re-evaluates theme every 30s");
+      ok(pg.text.indexOf("data-theme") < pg.text.indexOf("</head>"), path + " theme set in head before paint");
+    }
+    const loginT = await req(envT, "/login");
+    ok(loginT.text.includes("data-theme"), "login page themed too");
+  }
+console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 }
 main().catch((e) => { console.error(e); process.exit(1); });

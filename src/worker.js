@@ -20,6 +20,7 @@ import { DASHBOARD_HTML, LOGIN_HTML } from "./ui.js";
 import { SETTINGS_HTML, SETUP_HTML } from "./settings-ui.js";
 import { AGENT_SH } from "./agent-sh.js";
 import { VERSION } from "./version.js";
+import { themeSnippet } from "./theme.js";
 import { ICON_512_B64, ICON_192_B64, APPLE_TOUCH_ICON_B64, FAVICON_B64 } from "./icons.js";
 export { VERSION };
 
@@ -69,9 +70,16 @@ export function escHtml(s) {
   return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 export function validColor(v) { return /^#[0-9a-fA-F]{6}$/.test(String(v || "")); }
+export const DEFAULT_SITE_TITLE = "Boss j的服务器cf";
+const OLD_DEFAULT_SITE_TITLE = "Boss j的服务器";
 export function siteTitle(settings) {
-  return String(settings?.site_title || "").trim() || "Boss j的服务器";
+  const t = String(settings?.site_title || "").trim();
+  // Fresh installs and panels still on the old default get the new default;
+  // any other custom title is preserved (editable in settings).
+  return !t || t === OLD_DEFAULT_SITE_TITLE ? DEFAULT_SITE_TITLE : t;
 }
+// Home-screen app name is exactly the site title (no extra "cf" suffix).
+function appName(settings) { return siteTitle(settings); }
 export function cleanSysinfo(v) {
   const s = String(v || "").trim().slice(0, 32);
   if (s === "独立服务器") return s;
@@ -479,14 +487,17 @@ function needsSetup(settings) {
   return !settings.dashboard_password || String(settings.dashboard_password).startsWith("scrypt$") || settings.must_reset_password === "1";
 }
 function pageWithTitle(tpl, settings, extra = {}) {
+  const bg = validColor(settings.bg_color) ? settings.bg_color : "#eef1f4";
   let out = tpl.replaceAll("__VERSION__", VERSION)
+    .replaceAll("__APP_NAME__", escHtml(appName(settings)))
     .replaceAll("__SITE_TITLE__", escHtml(siteTitle(settings)))
-    .replaceAll("__BG_COLOR__", validColor(settings.bg_color) ? settings.bg_color : "#eef1f4")
-    // Explicitly-set background wins even in dark mode (inline style beats
-    // the prefers-color-scheme rule); unset keeps the old dark-mode black.
-    .replaceAll("__BG_STYLE__", validColor(settings.bg_color) ? ` style="background:${settings.bg_color}"` : "");
+    .replaceAll("__BG_COLOR__", bg)
+    // No inline body background: theme.js decides by Beijing time
+    // (07:00-18:00 light with custom bg, 18:00-07:00 dark), so a custom
+    // light bg can never mix with dark cards/title again.
+    .replaceAll("__BG_STYLE__", "");
   for (const [k, v] of Object.entries(extra)) out = out.replaceAll(k, escHtml(v));
-  return out;
+  return out.replace("</head>", themeSnippet(bg) + "</head>");
 }
 
 // ---------- server view / state ----------
@@ -916,7 +927,7 @@ async function exportData(db, settings, opts, nowSec) {
     settings: {
       dashboard_user: settings.dashboard_user || "admin",
       dashboard_password: settings.dashboard_password || "",
-      site_title: settings.site_title || "", bg_color: settings.bg_color || "",
+      site_title: siteTitle(settings), bg_color: settings.bg_color || "",
       alerts: alertsOf(settings),
     },
     servers, monthly, bindings,
@@ -1234,7 +1245,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     });
   }
   if (path === "/manifest.webmanifest" && (method === "GET" || method === "HEAD")) {
-    const title = siteTitle(settings);
+    const title = appName(settings);
     const manifest = {
       name: title, short_name: title, lang: "zh-CN",
       start_url: "/", scope: "/", display: "standalone",
