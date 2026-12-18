@@ -1,8 +1,16 @@
 # 推送到 main 自动部署到 Cloudflare（自动升级，不用手动跑 wrangler）。
-# 需要仓库 Secrets（由 Muse 帮忙设置，用户不用自己折腾）:
-#   CLOUDFLARE_API_TOKEN   Cloudflare API Token（Workers + D1 编辑权限）
+# 需要仓库 Secrets 共 4 个（Settings → Secrets and variables → Actions）:
+#   CLOUDFLARE_API_TOKEN   Cloudflare API Token，权限：
+#                          Account / Workers Scripts / Edit
+#                          Account / D1 / Edit
+#                          Zone / Workers Routes / Edit（只选面板域名所在 Zone）
+#                          Zone / DNS / Edit（只选面板域名所在 Zone，绑自定义域名用）
 #   CLOUDFLARE_ACCOUNT_ID  Cloudflare 账号 ID
-# 没设这两个 Secret 时这个 workflow 会失败，但不影响手动 wrangler deploy。
+#   D1_DATABASE_ID         wrangler d1 create 输出的 database_id
+#   PANEL_DOMAIN           面板域名，如 panel.example.com（不要带 https://）
+# 仓库里的 wrangler.toml 只有占位符 database_id 和注释掉的假域名，
+# 真实值只放在 Secrets 里，部署时临时注入，不进仓库。
+# 缺任何一个 Secret 时这个 workflow 会明确报错停下，不影响手动 wrangler deploy。
 name: deploy
 on:
   push:
@@ -17,6 +25,39 @@ jobs:
           node-version: "22"
       - name: test
         run: node tests/run.mjs
+      - name: inject database id and panel domain from secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+          PANEL_DOMAIN: ${{ secrets.PANEL_DOMAIN }}
+        run: |
+          missing=""
+          [ -z "$CLOUDFLARE_API_TOKEN" ] && missing="$missing CLOUDFLARE_API_TOKEN"
+          [ -z "$CLOUDFLARE_ACCOUNT_ID" ] && missing="$missing CLOUDFLARE_ACCOUNT_ID"
+          [ -z "$D1_DATABASE_ID" ] && missing="$missing D1_DATABASE_ID"
+          [ -z "$PANEL_DOMAIN" ] && missing="$missing PANEL_DOMAIN"
+          if [ -n "$missing" ]; then
+            echo "::error::缺少仓库 Secret:$missing。请在仓库 Settings → Secrets and variables → Actions 里补齐 4 个 Secret（CLOUDFLARE_API_TOKEN、CLOUDFLARE_ACCOUNT_ID、D1_DATABASE_ID、PANEL_DOMAIN）再重新运行。"
+            exit 1
+          fi
+          case "$PANEL_DOMAIN" in
+            *://*|*/*|*" "*)
+              echo "::error::PANEL_DOMAIN 格式不对，应只填域名本身，如 panel.example.com，不要带 https:// 或路径。"
+              exit 1
+              ;;
+          esac
+          sed -i "s/00000000-0000-0000-0000-000000000000/$D1_DATABASE_ID/" wrangler.toml
+          sed -i "/^workers_dev = true/a routes = [{ pattern = \"$PANEL_DOMAIN\", custom_domain = true }]" wrangler.toml
+          if grep -q "00000000-0000-0000-0000-000000000000" wrangler.toml; then
+            echo "::error::database_id 占位符没替换成功，请检查 D1_DATABASE_ID Secret。"
+            exit 1
+          fi
+          if ! grep -q "^routes = " wrangler.toml; then
+            echo "::error::routes 没注入成功，请检查 PANEL_DOMAIN Secret。"
+            exit 1
+          fi
+          echo "已注入 database_id 和面板域名（真实值不打印）。"
       - name: migrate D1
         uses: cloudflare/wrangler-action@v3
         with:

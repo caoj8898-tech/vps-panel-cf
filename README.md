@@ -1,6 +1,6 @@
-# Vps Panel CF 版 v20261218.2 —— 跑在 Cloudflare 上的服务器监控面板
+# Vps Panel CF 版 v20261218.3 —— 跑在 Cloudflare 上的服务器监控面板
 
-本版修复：大备份分批导入中途失败（导入换了用户名后登录失效）、保存设置没提示（加底部浮动提示）、背景颜色选色立刻预览保存立刻生效、告警消息带面板标题前缀、导出文件名带日期时间、改密码不再被踢回登录页。
+本版修复：推送 GitHub 自动部署接通。仓库里的 wrangler.toml 只有占位符数据库 ID 和注释掉的假域名，自动部署时从仓库 Secrets 临时注入真实数据库 ID 和面板域名再建表、部署，真实值不进仓库；缺 Secret 时明确报错停下。
 
 这是 vps-panel 的 Cloudflare 版：面板跑在 Cloudflare Workers + D1 数据库上，不再需要一台面板机常开，也不用隧道。被监控服务器上的 Agent 不用改，只改面板地址（PANEL_URL）。Agent 自动更新和旧版一样：面板在上报回包里告诉 Agent 有新版，Agent 自己凭 Token 下载、校验 SHA-256 和语法后替换重启。
 
@@ -30,7 +30,16 @@
    也可以改用 `wrangler secret put ADMIN_PASSWORD`，首次访问时自动用它建好登录密码。
 4. 部署：
    `wrangler deploy`
-   之后每次推送 GitHub 都会自动部署（需要仓库里配好 CLOUDFLARE_API_TOKEN 和 CLOUDFLARE_ACCOUNT_ID 两个 Secret，由 Muse 设置；没配也能手动 `wrangler deploy`）。
+   之后每次推送 GitHub 都会自动部署（自动升级），前提是仓库里配好下面 4 个 Secret（仓库 Settings → Secrets and variables → Actions → New repository secret）；没配也能手动 `wrangler deploy`，自动部署会明确报错缺哪个 Secret，不会瞎部署：
+   - `CLOUDFLARE_API_TOKEN`：Cloudflare API Token，在 Cloudflare 控制台 My Profile → API Tokens → Create Token → Create Custom Token 创建，权限给这四项，范围只选自己的账号和面板域名所在的 Zone，不要给全账号所有 Zone：
+     - Account → Workers Scripts → Edit（部署 Worker）
+     - Account → D1 → Edit（建表迁移）
+     - Zone → Workers Routes → Edit（绑自定义域名，只选面板域名所在 Zone）
+     - Zone → DNS → Edit（绑自定义域名时写 DNS，只选面板域名所在 Zone）
+   - `CLOUDFLARE_ACCOUNT_ID`：Cloudflare 账号 ID，控制台右侧或 Workers 概览页能看到。
+   - `D1_DATABASE_ID`：第 1 步 `wrangler d1 create` 输出的 database_id。
+   - `PANEL_DOMAIN`：面板域名，只填域名本身，比如 `panel.example.com`，不要带 `https://`。
+   仓库里的 wrangler.toml 只放占位符数据库 ID 和注释掉的假域名，自动部署时把上面两个真实值临时注入，不会把真实域名和数据库 ID 写进仓库。
 5. 绑域名（二选一，写在 wrangler.toml 注释里）：
    - 复用现在的 `panel.example.com`：先停旧隧道里这个域名的路由，再在 wrangler.toml 打开 routes 重新部署。Agent 地址不用改。
    - 先用新子域名并行试（比如 `panel-cf.example.com`），确认没问题再切换。
