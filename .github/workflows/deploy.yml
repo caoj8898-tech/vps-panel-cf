@@ -1,0 +1,25 @@
+# 推送到 main 自动部署到 Cloudflare（自动升级，不用手动跑 wrangler）。
+# 需要仓库 Secrets（由 Muse 帮忙设置，用户不用自己折腾）:
+#   CLOUDFLARE_API_TOKEN   Cloudflare API Token（Workers + D1 编辑权限）
+#   CLOUDFLARE_ACCOUNT_ID  Cloudflare 账号 ID
+# 没设这两个 Secret 时这个 workflow 会失败，但不影响手动 wrangler deploy。
+name: deploy
+on:
+  push:
+    branches: [main]
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: test
+        run: node tests/run.mjs
+      - name: deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy

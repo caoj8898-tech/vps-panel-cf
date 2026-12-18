@@ -1,0 +1,1 @@
+{"description":"vps-panel 的 Cloudflare Workers + D1 版（第一阶段）","name":"vps-panel-cf","private":true,"scripts":{"deploy":"wrangler deploy","dev":"wrangler dev","test":"node tests/run.mjs"},"type":"module","version":"0.1.0"}

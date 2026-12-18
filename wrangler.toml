@@ -1,0 +1,35 @@
+name = "vps-panel-cf"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# D1 数据库：先执行 wrangler d1 create vps-panel-cf，
+# 把输出的 database_id 填到下面（现在是占位符，不能直接部署）。
+[[d1_databases]]
+binding = "DB"
+database_name = "vps-panel-cf"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+# 定时任务：每 5 分钟检查离线/流量/到期告警 + 清理过期历史。
+# 免费版 Cron 触发器数量有限（每个 Worker 几个），只用这一个没问题；
+# 每次触发也算一次 Worker 请求（每天 288 次）。
+[triggers]
+crons = ["*/5 * * * *"]
+
+# 自定义域名（二选一，部署时再打开）：
+# 方案 A（推荐）：复用现在的 vpspanel.corg.cc.cd。注意旧面板隧道还占着
+#   这个域名，切换时要先停旧隧道的这条路由，再把域名绑到 Worker，
+#   Agent 的 PANEL_URL 不用改（还是 https://vpspanel.corg.cc.cd）。
+# routes = [
+#   { pattern = "vpspanel.corg.cc.cd", custom_domain = true }
+# ]
+# 方案 B：新子域名先并行试运行，如 vpscf.corg.cc.cd，
+#   确认没问题再切 Agent 的 PANEL_URL 和正式域名。
+# routes = [
+#   { pattern = "vpscf.corg.cc.cd", custom_domain = true }
+# ]
+
+# 可选密钥（用 wrangler secret put 设置，不要写在这里）：
+#   SETUP_TOKEN    首次 /setup 设置密码时要填的口令（推荐设置，防别人抢先设密码）
+#   ADMIN_PASSWORD 设了则首次访问时自动用它建好登录密码（ADMIN_USER 默认 admin）

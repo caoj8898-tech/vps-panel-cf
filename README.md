@@ -1,0 +1,70 @@
+# Vps Panel CF 版 —— 跑在 Cloudflare 上的服务器监控面板
+
+这是 vps-panel 的 Cloudflare 版：面板跑在 Cloudflare Workers + D1 数据库上，不再需要一台面板机常开，也不用隧道。被监控服务器上的 Agent 不用改，只改面板地址（PANEL_URL）。
+
+这一版有的功能：
+
+- 首页卡片：国旗、在线状态、运行时间、系统+架构、到期和存活天数、CPU/内存/磁盘、速率曲线、上下行速率、月流量配额和重置倒计时、三网延迟和丢包、TCP 重传、24 小时 SLA
+- 点卡片看单机详情（24 小时 / 7 天 / 30 天曲线），「全部对比」按北京时间晚高峰 20:00-23:00 排名
+- 网页设置页代替旧菜单：建档、改配额/重置日/到期日、存活天数开关、限速/断流、告警推送（Telegram / Server酱 / Webhook，可发测试）、外观、改密码、备份导出导入
+- Agent 自动配对：批准时只能绑到已有服务器（先建档，再批准，和旧版一样）
+- 告警：离线/恢复、流量阈值、磁盘快满、到期提醒、IP 变更、登录失败锁定
+- 流量达标自动限速/保底断流（Agent 本地执行，指令随上报回包下发）
+- 登录密码支持特殊符号；输错 5 次锁 15 分钟
+- 推送代码到 GitHub 自动部署（自动升级）
+
+## 部署步骤
+
+准备：一个 Cloudflare 账号，域名在 Cloudflare 上（比如 corg.cc.cd）。下面命令由 Muse 代跑，用户不用自己敲。
+
+1. 建数据库并填 ID：
+   `wrangler d1 create vps-panel-cf`，把输出的 database_id 填进 `wrangler.toml`（现在是占位符）。
+2. 建表：
+   `wrangler d1 migrations apply vps-panel-cf --remote`
+3. 设置首次设密码的口令（推荐，防止别人抢先设密码）：
+   `wrangler secret put SETUP_TOKEN`，自己定一个口令。
+   也可以改用 `wrangler secret put ADMIN_PASSWORD`，首次访问时自动用它建好登录密码。
+4. 部署：
+   `wrangler deploy`
+   之后每次推送 GitHub 都会自动部署（需要仓库里配好 CLOUDFLARE_API_TOKEN 和 CLOUDFLARE_ACCOUNT_ID 两个 Secret，由 Muse 设置；没配也能手动 `wrangler deploy`）。
+5. 绑域名（二选一，写在 wrangler.toml 注释里）：
+   - 复用现在的 `vpspanel.corg.cc.cd`：先停旧隧道里这个域名的路由，再在 wrangler.toml 打开 routes 重新部署。Agent 地址不用改。
+   - 先用新子域名并行试（比如 `vpscf.corg.cc.cd`），确认没问题再切换。
+6. 打开面板域名，进 `/setup` 设置登录用户名和密码（填第 3 步的口令）。设好后 `/setup` 自动关闭。
+
+## 加一台服务器
+
+1. 先在网页「设置」页新建服务器档案（ID、名称、国家、流量上限、计费方式、重置日、到期日）。ID 重复会被拒绝，不会覆盖原档案。
+2. 在被监控机上装 Agent，面板地址填面板域名（比如 `https://vpspanel.corg.cc.cd`，**不要填这台机自己的 IP**），Token 留空走自动配对；或者直接填档案里的 Token。
+3. 回设置页顶部「待绑定的 Agent」，选刚建的档案，点「绑到已有服务器」。
+4. 等约 1 分钟，首页刷新就能看到这台机上线。
+
+已经在用旧面板的 Agent：只改 agent 配置里的 PANEL_URL 为 CF 版域名，Token 不变（导入旧数据时 Token 会一起导入）。
+
+## 从旧面板导入数据
+
+旧面板的 config.json 和历史数据可以导入，Agent Token、服务器档案、告警配置都会带过来：
+
+```
+PANEL_URL=https://vpspanel.corg.cc.cd PANEL_USER=admin PANEL_PASS='你的密码' \
+  node scripts/import-from-panel.mjs /path/to/config.json [history.json]
+```
+
+history.json 怎么从旧面板导出，脚本开头注释里有现成命令。也可以在设置页粘贴旧 config.json 内容导入（历史多的时候用脚本分批）。
+
+两个要注意的：
+
+- 旧密码是 scrypt 哈希，Cloudflare 版验不了。导入后登录会被拦，先打开 `/setup` 重设密码。
+- 流量重置时区：`period_tz=utc` 的服务器（甲骨文）不变；原来按面板机时间重置的（DD/CC），CF 版默认按北京时间零点重置。如果想保持原来的重置时刻（旧面板机是 UTC），在设置页把那台的重置时区改成 UTC。
+
+## 费用和额度
+
+3 台服务器、Agent 每分钟上报一次：每天约 5200 次请求（上报 4320 + 首页轮询约 480 + 定时检查 288），Cloudflare 免费版是每天 10 万次请求，只用约 5%。数据库写入每天约 1.7 万行（免费版 10 万行/天），历史数据保留 35 天约几十 MB（免费版 5GB）。正常用完全在免费额度内。详细算法在 INVENTORY.md。
+
+## 本地测试
+
+```
+node tests/run.mjs
+```
+
+需要 Node 22.5 以上（测试用内置 sqlite 模拟 D1）。测试只在本地沙盒跑，不连 Cloudflare、不碰真实服务器。

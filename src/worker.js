@@ -1,0 +1,1188 @@
+// vps-panel-cf phase 1: Cloudflare Workers + D1 rewrite of vps-panel 20261217.1.
+// Plain ES modules, no build step. Agent (agent.sh) unchanged except PANEL_URL:
+//   POST /api/report  header X-Token: <server token>, JSON payload (see agent.sh)
+//   POST /api/pair    {agent_id, hostname} -> {status:"pending"} |
+//                     {status:"bound", server_id, token}
+// Report response keeps the exact shape agent.sh parses with sed:
+//   {"ok":true,"throttle":{"mode":...,"limit_mbps":...,"reset_day":...,
+//    "period":...,...},"update":{}}
+// Password storage: pbkdf2-sha256$<iterations>$<salt b64>$<hash b64>
+// (Workers WebCrypto has no scrypt; old scrypt hashes cannot be verified
+// here, importing one forces a password reset via /setup.)
+import { DASHBOARD_HTML, LOGIN_HTML } from "./ui.js";
+import { SETTINGS_HTML, SETUP_HTML } from "./settings-ui.js";
+
+export const SERVER_COLORS = ["#3a7cc0", "#e67e22", "#1d9e5f", "#9b59b6", "#d94f4f", "#16a085", "#b8860b", "#5d6d7e"];
+export const HIST_RANGES = { "24h": [24 * 3600, 60], "7d": [7 * 24 * 3600, 600], "30d": [30 * 24 * 3600, 3600] };
+const HIST_COLS = ["cpu_pct", "mem_pct", "disk_pct", "rx_speed", "tx_speed", "ping1", "ping2", "ping3", "loss1", "loss2", "loss3"];
+const CARRIER_IDX = { "电信": 0, "联通": 1, "移动": 2 };
+const PBKDF2_ITER = 100000;
+const SESSION_DAYS = 90;
+
+// ---------- small helpers ----------
+const enc = new TextEncoder();
+export function b64(bytes) {
+  let s = "";
+  for (const b of new Uint8Array(bytes)) s += String.fromCharCode(b);
+  return btoa(s);
+}
+export function unb64(str) {
+  const bin = atob(str);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+export function timingSafeEqual(a, b) {
+  const x = enc.encode(String(a ?? "")), y = enc.encode(String(b ?? ""));
+  if (x.length !== y.length) return false;
+  let d = 0;
+  for (let i = 0; i < x.length; i++) d |= x[i] ^ y[i];
+  return d === 0;
+}
+function randToken(bytes = 24) {
+  const buf = new Uint8Array(bytes);
+  crypto.getRandomValues(buf);
+  return [...buf].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function num(v, d = 0) { const n = Number(v); return Number.isFinite(n) ? n : d; }
+function numOrNull(v) { if (v === null || v === undefined || v === "") return null; const n = Number(v); return Number.isFinite(n) ? n : null; }
+function round2(v) { return v === null || v === undefined ? null : Math.round(Number(v) * 100) / 100; }
+export function escHtml(s) {
+  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+export function validColor(v) { return /^#[0-9a-fA-F]{6}$/.test(String(v || "")); }
+export function cleanSysinfo(v) {
+  const s = String(v || "").trim().slice(0, 32);
+  if (s === "独立服务器") return s;
+  const low = s.toLowerCase();
+  return /^[a-z0-9][a-z0-9_.\-]{0,23}$/.test(low) ? low : "";
+}
+export function fmtGb(n) {
+  n = Number(n);
+  if (n < 10 * 1000 * 1000) return (n / 1000 ** 2).toFixed(1) + " MB";
+  return (n / 1000 ** 3).toFixed(2) + " GB";
+}
+
+// ---------- time / period / alive ----------
+// period_tz: "utc" = UTC midnight reset (Oracle, aligns official calendar
+// month); "local" = Beijing time (UTC+8) midnight reset. NOTE: old panel
+// "local" was the panel host timezone (DD host was UTC); on Cloudflare there
+// is no host timezone, so local is defined as Beijing time. Servers that
+// must keep UTC-midnight reset should be set to period_tz=utc.
+export function periodTz(srv) { return String(srv?.period_tz || "").trim().toLowerCase() === "utc" ? "utc" : "local"; }
+function wallClock(srv, tsSec) {
+  const offset = periodTz(srv) === "utc" ? 0 : 8 * 3600;
+  const d = new Date((tsSec + offset) * 1000);
+  return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), offset };
+}
+function fmtDate(y, m, d) { return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`; }
+export function periodStartDate(srv, tsSec) {
+  const rd = Math.max(1, Math.min(28, Math.trunc(num(srv?.reset_day, 1)) || 1));
+  const w = wallClock(srv, tsSec);
+  if (w.d >= rd) return fmtDate(w.y, w.m, rd);
+  const pm = w.m === 1 ? 12 : w.m - 1, py = w.m === 1 ? w.y - 1 : w.y;
+  return fmtDate(py, pm, rd);
+}
+export function periodKey(srv, tsSec) { return periodStartDate(srv, tsSec); }
+export function nextResetTs(srv, tsSec) {
+  const rd = Math.max(1, Math.min(28, Math.trunc(num(srv?.reset_day, 1)) || 1));
+  const [y, m] = periodStartDate(srv, tsSec).split("-").map(Number);
+  const ny = m === 12 ? y + 1 : y, nm = m === 12 ? 1 : m + 1;
+  const offset = periodTz(srv) === "utc" ? 0 : 8 * 3600;
+  return Date.UTC(ny, nm - 1, rd) / 1000 - offset;
+}
+export function beijingDateStr(tsSec) {
+  const d = new Date((tsSec + 8 * 3600) * 1000);
+  return fmtDate(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+}
+export function cleanCreated(v, nowSec = Math.floor(Date.now() / 1000)) {
+  const s = String(v || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return "";
+  const [y, m, d] = s.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return "";
+  if (y < 2010 || s > beijingDateStr(nowSec)) return "";
+  return s;
+}
+export function aliveDays(srv, nowSec = Math.floor(Date.now() / 1000)) {
+  if (!srv?.show_alive) return null;
+  const s = cleanCreated(srv.created_manual, nowSec) || cleanCreated(srv.created, nowSec);
+  if (!s) return null;
+  const [y, m, d] = s.split("-").map(Number);
+  const [ty, tm, td] = beijingDateStr(nowSec).split("-").map(Number);
+  const diff = Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(y, m - 1, d)) / 86400000);
+  return Math.max(1, diff + 1);
+}
+export function expireDays(srv, nowSec) {
+  const exp = String(srv?.expire_date || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(exp)) return null;
+  const [y, m, d] = exp.split("-").map(Number);
+  const [ty, tm, td] = beijingDateStr(nowSec).split("-").map(Number);
+  return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(ty, tm - 1, td)) / 86400000);
+}
+export function isOracleServer(srv) {
+  const t = `${srv?.id || ""} ${srv?.name || ""}`.toLowerCase();
+  return t.includes("oracle") || t.includes("甲骨文");
+}
+export function monthlyUsed(srv, pkey, mrx, mtx) {
+  let rx = num(mrx), tx = num(mtx);
+  if (String(srv.vnstat_period || "") === pkey) { rx += num(srv.vnstat_rx); tx += num(srv.vnstat_tx); }
+  const used = { tx, rx, both: rx + tx, max: Math.max(rx, tx) }[srv.net_mode || "tx"] ?? tx;
+  return used + (String(srv.used_offset_period || "") === pkey ? num(srv.used_offset) : 0);
+}
+export function throttleInstruction(srv, nowSec, mrx, mtx) {
+  const pkey = periodKey(srv, nowSec);
+  const used = monthlyUsed(srv, pkey, mrx, mtx);
+  const quota = num(srv.quota_gb) * 1000 ** 3;
+  const pct = quota > 0 ? used / quota * 100 : 0;
+  const th = srv.throttle || {}, co = srv.cutoff || {};
+  let mode = "none", limit = 0;
+  if (quota > 0 && num(srv.throttle_cleared_until) <= nowSec) {
+    if (co.enabled && pct >= num(co.pct, 95)) mode = "cutoff";
+    else if (th.enabled && pct >= num(th.pct, 80)) { mode = "limit"; limit = Math.trunc(num(th.mbps, 5)) || 5; }
+  }
+  return {
+    mode, limit_mbps: limit, pct: Math.round(pct * 10) / 10,
+    limit_pct: num(th.pct, 80), cutoff_pct: num(co.pct, 95),
+    limit_enabled: !!th.enabled, cutoff_enabled: !!co.enabled,
+    reset_day: Math.trunc(num(srv.reset_day, 1)) || 1, period: pkey, period_tz: periodTz(srv),
+  };
+}
+
+// ---------- password / session ----------
+export async function hashPassword(pwd) {
+  const salt = new Uint8Array(16);
+  crypto.getRandomValues(salt);
+  const key = await crypto.subtle.importKey("raw", enc.encode(String(pwd)), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: PBKDF2_ITER }, key, 256);
+  return `pbkdf2-sha256$${PBKDF2_ITER}$${b64(salt)}$${b64(bits)}`;
+}
+// Returns {ok, legacy, needsReset}. Legacy plaintext is verified then caller
+// rehashes. Old scrypt hashes cannot be verified in Workers: needsReset.
+export async function verifyPassword(pwd, stored) {
+  stored = String(stored || "");
+  if (stored.startsWith("pbkdf2-sha256$")) {
+    try {
+      const [, iter, saltB64, hashB64] = stored.split("$");
+      const key = await crypto.subtle.importKey("raw", enc.encode(String(pwd)), "PBKDF2", false, ["deriveBits"]);
+      const bits = await crypto.subtle.deriveBits(
+        { name: "PBKDF2", hash: "SHA-256", salt: unb64(saltB64), iterations: Math.trunc(num(iter, PBKDF2_ITER)) }, key, 256);
+      return { ok: timingSafeEqual(b64(bits), hashB64), legacy: false, needsReset: false };
+    } catch { return { ok: false, legacy: false, needsReset: false }; }
+  }
+  if (stored.startsWith("scrypt$")) return { ok: false, legacy: false, needsReset: true };
+  if (!stored) return { ok: false, legacy: false, needsReset: true };
+  return { ok: timingSafeEqual(String(pwd), stored), legacy: true, needsReset: false };
+}
+async function hmacHex(secret, msg) {
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(msg));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function sessionToken(settings, user, expiry) {
+  const secret = settings.session_secret || ("vps-session:" + (settings.dashboard_password || ""));
+  return `${expiry}.${await hmacHex(secret, `${user}:${expiry}`)}`;
+}
+
+// ---------- D1 access ----------
+async function getSettings(db) {
+  const { results } = await db.prepare("SELECT k, v FROM settings").all();
+  const out = {};
+  for (const r of results || []) out[r.k] = r.v;
+  return out;
+}
+async function setSetting(db, k, v) {
+  await db.prepare("INSERT INTO settings (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v")
+    .bind(k, v === null || v === undefined ? null : String(v)).run();
+}
+async function getServers(db) {
+  const { results } = await db.prepare("SELECT id, sort, data FROM servers ORDER BY sort, id").all();
+  return (results || []).map((r) => { try { return JSON.parse(r.data); } catch { return { id: r.id }; } });
+}
+async function saveServer(db, srv, sort) {
+  if (sort === undefined) {
+    const row = await db.prepare("SELECT sort FROM servers WHERE id = ?").bind(srv.id).first();
+    sort = row ? row.sort : 0;
+  }
+  await db.prepare("INSERT INTO servers (id, sort, data) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET sort = excluded.sort, data = excluded.data")
+    .bind(srv.id, sort, JSON.stringify(srv)).run();
+}
+async function addEvent(db, serverId, kind, text, nowSec) {
+  try {
+    await db.prepare("INSERT INTO events (ts, server_id, kind, text) VALUES (?, ?, ?, ?)")
+      .bind(nowSec, serverId || "", kind, text).run();
+  } catch { /* events must never break reporting */ }
+}
+function alertsOf(settings) {
+  try { return JSON.parse(settings.alerts || "{}"); } catch { return {}; }
+}
+
+// ---------- notify ----------
+export async function notify(settings, text, fetchFn = fetch) {
+  const alerts = alertsOf(settings);
+  const channels = [];
+  const tg = alerts.telegram || {};
+  if (tg.bot_token && tg.chat_id) {
+    channels.push("Telegram");
+    try {
+      await fetchFn(`https://api.telegram.org/bot${tg.bot_token}/sendMessage`, {
+        method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ chat_id: String(tg.chat_id), text }).toString(),
+      });
+    } catch { /* channel failure must not break cron/report */ }
+  }
+  if (alerts.serverchan_sendkey) {
+    channels.push("Server酱");
+    try {
+      const [first, ...rest] = text.split("\n");
+      await fetchFn(`https://sctapi.ftqq.com/${alerts.serverchan_sendkey}.send`, {
+        method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ title: first, desp: rest.join("\n") || first }).toString(),
+      });
+    } catch { }
+  }
+  if (alerts.webhook_url) {
+    channels.push("Webhook");
+    try {
+      await fetchFn(alerts.webhook_url, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+    } catch { }
+  }
+  return channels;
+}
+
+// ---------- HTTP helpers ----------
+function json(obj, status = 200, extra = {}) {
+  return new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...extra } });
+}
+function html(body, status = 200, extra = {}) {
+  return new Response(body, { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache, no-store, must-revalidate", ...extra } });
+}
+function clientIp(req) {
+  return req.headers.get("CF-Connecting-IP") || (req.headers.get("X-Forwarded-For") || "").split(",")[0].trim() || "unknown";
+}
+function sameOrigin(req) {
+  const origin = req.headers.get("Origin") || req.headers.get("Referer") || "";
+  if (!origin) return true; // curl/API clients send none (same as old panel)
+  try { return new URL(origin).host === new URL(req.url).host; } catch { return false; }
+}
+async function readBody(req) {
+  const len = num(req.headers.get("Content-Length"));
+  if (len > 1048576) return { error: 413 };
+  const text = await req.text();
+  if (enc.encode(text).length > 1048576) return { error: 413 };
+  return { text };
+}
+async function readJson(req) {
+  const { text, error } = await readBody(req);
+  if (error) return { error };
+  try { return { data: JSON.parse(text || "{}") }; } catch { return { error: 400 }; }
+}
+function cookieValue(req, name) {
+  for (const part of (req.headers.get("Cookie") || "").split(";")) {
+    const [k, ...rest] = part.trim().split("=");
+    if (k === name) return rest.join("=");
+  }
+  return "";
+}
+
+// ---------- login lockout (5 fails / 10 min -> 15 min lock, per IP) ----------
+async function loginLocked(db, ip, nowSec) {
+  const row = await db.prepare("SELECT locked_until FROM login_fails WHERE ip = ?").bind(ip).first();
+  return !!(row && num(row.locked_until) > nowSec);
+}
+async function noteLoginFail(db, settings, ip, nowSec, fetchFn) {
+  const row = await db.prepare("SELECT fails, locked_until, alerted_ts FROM login_fails WHERE ip = ?").bind(ip).first();
+  let fails = [];
+  try { fails = JSON.parse(row?.fails || "[]"); } catch { }
+  fails = fails.filter((t) => nowSec - t < 600);
+  fails.push(nowSec);
+  const lockedUntil = fails.length >= 5 ? nowSec + 900 : num(row?.locked_until);
+  let alerted = num(row?.alerted_ts);
+  await db.prepare("INSERT INTO login_fails (ip, fails, locked_until, alerted_ts) VALUES (?, ?, ?, ?) ON CONFLICT(ip) DO UPDATE SET fails = excluded.fails, locked_until = excluded.locked_until, alerted_ts = excluded.alerted_ts")
+    .bind(ip, JSON.stringify(fails), lockedUntil, alerted).run();
+  if (fails.length >= 5 && nowSec - alerted > 3600) {
+    alerted = nowSec;
+    await db.prepare("UPDATE login_fails SET alerted_ts = ? WHERE ip = ?").bind(alerted, ip).run();
+    const msg = `🔐 登录告警：有人从 ${ip} 连续 ${fails.length} 次输错面板密码（10 分钟内），请留意`;
+    if (alertsOf(settings).enabled !== false) await notify(settings, msg, fetchFn);
+    await addEvent(db, "", "login", msg, nowSec);
+  }
+  return fails.length;
+}
+async function clearLoginFails(db, ip) {
+  await db.prepare("DELETE FROM login_fails WHERE ip = ?").bind(ip).run();
+}
+
+async function sessionOk(req, settings, nowSec) {
+  const token = cookieValue(req, "vps_session");
+  if (!token.includes(".")) return false;
+  const expiry = Math.trunc(num(token.split(".")[0]));
+  if (!expiry || expiry <= nowSec) return false;
+  const user = settings.dashboard_user || "admin";
+  return timingSafeEqual(token, await sessionToken(settings, user, expiry));
+}
+async function authOk(req, env, settings, nowSec, fetchFn) {
+  if (await sessionOk(req, settings, nowSec)) return true;
+  const auth = req.headers.get("Authorization") || "";
+  if (!auth.startsWith("Basic ")) return false;
+  let user = "", pwd = "";
+  try {
+    const decoded = new TextDecoder().decode(unb64(auth.slice(6)));
+    const i = decoded.indexOf(":");
+    user = decoded.slice(0, i); pwd = decoded.slice(i + 1);
+  } catch { return false; }
+  const ip = clientIp(req);
+  if (await loginLocked(env.DB, ip, nowSec)) return false;
+  const v = await verifyPassword(pwd, settings.dashboard_password || "");
+  const ok = user === (settings.dashboard_user || "admin") && v.ok;
+  if (!ok) await noteLoginFail(env.DB, settings, ip, nowSec, fetchFn);
+  else if (v.legacy) await setSetting(env.DB, "dashboard_password", await hashPassword(pwd));
+  return ok;
+}
+function needAuth() {
+  return new Response("unauthorized", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="Vps Panel"' } });
+}
+async function issueSession(db, settings, nowSec) {
+  if (!settings.session_secret) {
+    settings.session_secret = randToken(32);
+    await setSetting(db, "session_secret", settings.session_secret);
+  }
+  const expiry = nowSec + SESSION_DAYS * 24 * 3600;
+  const token = await sessionToken(settings, settings.dashboard_user || "admin", expiry);
+  // Cloudflare serves HTTPS only, so Secure is always set here (old panel
+  // had to skip it for http://IP:25800 direct access).
+  return `vps_session=${token}; Max-Age=${SESSION_DAYS * 24 * 3600}; Path=/; HttpOnly; Secure; SameSite=Lax`;
+}
+function needsSetup(settings) {
+  return !settings.dashboard_password || String(settings.dashboard_password).startsWith("scrypt$") || settings.must_reset_password === "1";
+}
+function pageWithTitle(tpl, settings, extra = {}) {
+  let out = tpl.replaceAll("__SITE_TITLE__", escHtml(settings.site_title || "Boss j的服务器"))
+    .replaceAll("__BG_COLOR__", validColor(settings.bg_color) ? settings.bg_color : "#eef1f4");
+  for (const [k, v] of Object.entries(extra)) out = out.replaceAll(k, escHtml(v));
+  return out;
+}
+
+// ---------- server view / state ----------
+async function slaFor(db, nowSec) {
+  // 48 half-hour slots in last 24h; SQL-side slot grouping keeps row reads low.
+  const from = nowSec - 24 * 3600;
+  const { results } = await db.prepare(
+    "SELECT server_id, CAST((ts - ?) / 1800 AS INTEGER) AS slot, MIN(ts) AS first_ts FROM reports WHERE ts >= ? GROUP BY server_id, slot")
+    .bind(from, from).all();
+  const byServer = {};
+  for (const r of results || []) {
+    const e = byServer[r.server_id] ||= { slots: new Set(), first: null };
+    if (r.slot >= 0 && r.slot < 48) e.slots.add(r.slot);
+    if (e.first === null || r.first_ts < e.first) e.first = r.first_ts;
+  }
+  const firsts = await db.prepare("SELECT server_id, MIN(ts) AS first_ts FROM reports GROUP BY server_id").all();
+  for (const r of firsts.results || []) {
+    const e = byServer[r.server_id] ||= { slots: new Set(), first: null };
+    e.first = r.first_ts;
+  }
+  return (serverId, hasLast) => {
+    if (!hasLast) return { pct: 0, blocks: Array(48).fill(null) };
+    const e = byServer[serverId] || { slots: new Set(), first: null };
+    let start = from;
+    if (e.first && e.first > start) start = e.first;
+    const baseSlot = Math.trunc((start - from) / 1800);
+    const blocks = [];
+    for (let i = 0; i < 48; i++) blocks.push(i < baseSlot ? null : (e.slots.has(i) ? 1 : 0));
+    const valid = blocks.filter((b) => b !== null);
+    return { pct: valid.length ? Math.round(valid.reduce((a, b) => a + b, 0) / valid.length * 10000) / 100 : 0, blocks };
+  };
+}
+export function serverView(srv, st, monthly, sla, nowSec, idx) {
+  const p = st?.payloadObj || {};
+  const lastTs = num(st?.last_ts);
+  const pkey = periodKey(srv, nowSec);
+  const m = monthly?.[`${srv.id}|${pkey}`] || { rx: 0, tx: 0 };
+  const used = monthlyUsed(srv, pkey, m.rx, m.tx);
+  const quota = num(srv.quota_gb) * 1000 ** 3;
+  const daysLeft = Math.max(0, Math.floor((nextResetTs(srv, nowSec) - nowSec) / 86400));
+  return {
+    id: srv.id, name: srv.name || srv.id, color: SERVER_COLORS[idx % SERVER_COLORS.length],
+    flag: srv.flag || "", country: srv.country || "", tags: srv.tags || [],
+    online: !!(lastTs && nowSec - lastTs <= 150), last_ts: lastTs,
+    cpu_model: p.cpu_model || "", os: p.os || srv.os || "",
+    arch: cleanSysinfo(p.arch) || srv.arch || "", virt: cleanSysinfo(p.virt) || srv.virt || "",
+    cores: p.cores ?? 0, cpu_pct: p.cpu_pct ?? 0,
+    mem_used: p.mem_used ?? 0, mem_total: p.mem_total ?? 0,
+    disk_used: p.disk_used ?? 0, disk_total: p.disk_total ?? 0,
+    rx_speed: num(st?.rx_speed), tx_speed: num(st?.tx_speed),
+    load1: p.load1 ?? 0, tcp: p.tcp ?? 0, uptime_sec: p.uptime_sec ?? 0,
+    pings: p.pings || [], tcp_retrans: p.tcp_retrans ?? null,
+    spark: st?.sparkArr || [],
+    monthly: {
+      used, quota, pct: quota > 0 ? used / quota * 100 : 0, mode: srv.net_mode || "tx",
+      reset_day: Math.trunc(num(srv.reset_day, 1)) || 1, days_left: daysLeft, period_tz: periodTz(srv),
+    },
+    sla_pct: sla.pct, sla_blocks: sla.blocks,
+    ip: p.ip || srv.last_ip || "",
+    expire_date: srv.expire_date || "", expire_days: expireDays(srv, nowSec),
+    alive_days: aliveDays(srv, nowSec),
+    throttle: throttleInstruction(srv, nowSec, m.rx, m.tx),
+    throttle_applied: p.throttle_state || "",
+    agent_sha: p.agent_sha || "", agent_latest_sha: "",
+  };
+}
+async function statePayload(db, nowSec) {
+  const servers = await getServers(db);
+  const stateRows = (await db.prepare("SELECT * FROM state").all()).results || [];
+  const states = {};
+  for (const r of stateRows) {
+    try { r.payloadObj = JSON.parse(r.payload || "{}"); } catch { r.payloadObj = {}; }
+    try { r.sparkArr = JSON.parse(r.spark || "[]"); } catch { r.sparkArr = []; }
+    states[r.server_id] = r;
+  }
+  const monthlyRows = (await db.prepare("SELECT server_id, period, rx_bytes, tx_bytes FROM monthly WHERE period >= ?")
+    .bind(beijingDateStr(nowSec - 70 * 86400)).all()).results || [];
+  const monthly = {};
+  for (const r of monthlyRows) monthly[`${r.server_id}|${r.period}`] = { rx: r.rx_bytes, tx: r.tx_bytes };
+  const sla = await slaFor(db, nowSec);
+  const views = servers.map((srv, i) => serverView(srv, states[srv.id], monthly, sla(srv.id, !!states[srv.id]?.last_ts), nowSec, i));
+  const events = ((await db.prepare("SELECT ts, server_id, kind, text FROM events ORDER BY ts DESC, id DESC LIMIT 30").all()).results || []);
+  const pairing = ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts").all()).results || []);
+  return { servers: views, events, pairing };
+}
+
+// ---------- history / compare ----------
+async function historyBuckets(db, serverId, fromTs, bucket) {
+  const sel = HIST_COLS.map((c) => `AVG(${c}) AS ${c}_avg, MAX(${c}) AS ${c}_max`).join(", ");
+  const { results } = await db.prepare(
+    `SELECT CAST(ts / ? AS INTEGER) * ? AS b, ${sel} FROM history WHERE server_id = ? AND ts >= ? GROUP BY b ORDER BY b`)
+    .bind(bucket, bucket, serverId, fromTs).all();
+  return results || [];
+}
+function seriesOf(buckets, col) { return buckets.map((b) => [b.b, round2(b[`${col}_avg`]), round2(b[`${col}_max`])]); }
+function lossValue(r) {
+  const vals = [r.loss1, r.loss2, r.loss3].filter((v) => v !== null && v !== undefined);
+  return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+}
+async function lossRows(db, serverId, fromTs) {
+  return ((await db.prepare("SELECT ts, loss1, loss2, loss3 FROM history WHERE server_id = ? AND ts >= ? ORDER BY ts")
+    .bind(serverId, fromTs).all()).results || []);
+}
+async function lossBuckets(db, serverId, fromTs, bucket) {
+  const agg = new Map();
+  for (const r of await lossRows(db, serverId, fromTs)) {
+    const v = lossValue(r);
+    if (v === null) continue;
+    const b = Math.floor(r.ts / bucket) * bucket;
+    const a = agg.get(b) || { sum: 0, n: 0, max: null };
+    a.sum += v; a.n++; a.max = a.max === null || v > a.max ? v : a.max;
+    agg.set(b, a);
+  }
+  return [...agg.keys()].sort((a, b) => a - b).map((b) => { const a = agg.get(b); return [b, round2(a.sum / a.n), round2(a.max)]; });
+}
+async function metricStats(db, serverId, col, fromTs) {
+  // Evening peak = Beijing 20:00-23:00, explicit UTC+8 (same as old panel).
+  const row = await db.prepare(
+    `SELECT AVG(${col}) AS day_avg, MAX(${col}) AS peak,
+     AVG(CASE WHEN CAST((ts + 28800) / 3600 AS INTEGER) % 24 >= 20 AND CAST((ts + 28800) / 3600 AS INTEGER) % 24 < 23 THEN ${col} END) AS evening
+     FROM history WHERE server_id = ? AND ts >= ?`).bind(serverId, fromTs).first();
+  return { evening: row?.evening ?? null, day: row?.day_avg ?? null, peak: row?.peak ?? null };
+}
+async function lossStats(db, serverId, fromTs) {
+  const all = [], evening = [];
+  let peak = null;
+  for (const r of await lossRows(db, serverId, fromTs)) {
+    const v = lossValue(r);
+    if (v === null) continue;
+    all.push(v);
+    if (peak === null || v > peak) peak = v;
+    const h = Math.floor((r.ts + 28800) / 3600) % 24;
+    if (h >= 20 && h < 23) evening.push(v);
+  }
+  const avg = (a) => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+  return { evening: avg(evening), day: avg(all), peak };
+}
+async function historyApi(db, servers, serverId, rangeKey, nowSec) {
+  if (!HIST_RANGES[rangeKey]) rangeKey = "24h";
+  const [span, bucket] = HIST_RANGES[rangeKey];
+  const fromTs = nowSec - span;
+  const idx = servers.findIndex((s) => s.id === serverId);
+  if (idx < 0) return null;
+  const srv = servers[idx];
+  const buckets = await historyBuckets(db, serverId, fromTs, bucket);
+  const row = await db.prepare(
+    "SELECT COUNT(*) AS cnt, MIN(ts) AS first_ts, AVG(cpu_pct) AS cpu_avg, MAX(cpu_pct) AS cpu_peak, MAX(tx_speed) AS tx_peak, AVG(ping1) AS ping1_avg, AVG(ping3) AS ping3_avg FROM history WHERE server_id = ? AND ts >= ?")
+    .bind(serverId, fromTs).first();
+  let onlinePct = null;
+  if (row?.cnt && row?.first_ts) {
+    const spanMin = Math.max(1, (nowSec - Math.max(fromTs, row.first_ts)) / 60);
+    onlinePct = Math.min(100, row.cnt / spanMin * 100);
+  }
+  const loss = await lossStats(db, serverId, fromTs);
+  return {
+    id: serverId, name: srv.name || serverId, color: SERVER_COLORS[idx % SERVER_COLORS.length],
+    os: srv.os || "", arch: srv.arch || "", virt: srv.virt || "",
+    range: rangeKey, bucket, from: fromTs, to: nowSec,
+    series: {
+      cpu: seriesOf(buckets, "cpu_pct"), mem: seriesOf(buckets, "mem_pct"),
+      rx: seriesOf(buckets, "rx_speed"), tx: seriesOf(buckets, "tx_speed"),
+      ping1: seriesOf(buckets, "ping1"), ping2: seriesOf(buckets, "ping2"), ping3: seriesOf(buckets, "ping3"),
+      loss: await lossBuckets(db, serverId, fromTs, bucket),
+    },
+    stats: {
+      online_pct: round2(onlinePct), cpu_avg: round2(row?.cpu_avg), cpu_peak: round2(row?.cpu_peak),
+      tx_peak: round2(row?.tx_peak), ping1_avg: round2(row?.ping1_avg), ping3_avg: round2(row?.ping3_avg),
+      loss_avg: round2(loss.day), samples: row?.cnt || 0,
+    },
+  };
+}
+const COMPARE_METRICS = { ping1: "ping1", ping2: "ping2", ping3: "ping3", cpu: "cpu_pct", tx_speed: "tx_speed", rx_speed: "rx_speed" };
+async function compareApi(db, servers, metric, rangeKey, nowSec) {
+  if (metric !== "loss" && !COMPARE_METRICS[metric]) metric = "ping1";
+  if (!HIST_RANGES[rangeKey]) rangeKey = "24h";
+  const [span, bucket] = HIST_RANGES[rangeKey];
+  const fromTs = nowSec - span;
+  const out = [];
+  for (let i = 0; i < servers.length; i++) {
+    const srv = servers[i];
+    let series, stats;
+    if (metric === "loss") {
+      series = await lossBuckets(db, srv.id, fromTs, bucket);
+      stats = await lossStats(db, srv.id, fromTs);
+    } else {
+      series = seriesOf(await historyBuckets(db, srv.id, fromTs, bucket), COMPARE_METRICS[metric]);
+      stats = await metricStats(db, srv.id, COMPARE_METRICS[metric], fromTs);
+    }
+    out.push({
+      id: srv.id, name: srv.name || srv.id, color: SERVER_COLORS[i % SERVER_COLORS.length], series,
+      evening_avg: round2(stats.evening), day_avg: round2(stats.day), peak: round2(stats.peak),
+    });
+  }
+  const ranking = [...out].sort((a, b) =>
+    (a.evening_avg === null) - (b.evening_avg === null) || (a.evening_avg ?? 0) - (b.evening_avg ?? 0)).map((s) => s.id);
+  return { metric, range: rangeKey, bucket, from: fromTs, to: nowSec, servers: out, ranking };
+}
+
+// ---------- agent report ingestion ----------
+export async function handleReport(db, settings, srv, payload, nowSec, fetchFn = fetch) {
+  const rx = Math.trunc(num(payload.rx_total)), tx = Math.trunc(num(payload.tx_total));
+  const prev = await db.prepare("SELECT * FROM state WHERE server_id = ?").bind(srv.id).first();
+  const hadLast = !!(prev && num(prev.last_ts));
+  let rxSpeed = 0, txSpeed = 0;
+  if (hadLast) {
+    const dt = Math.max(1, nowSec - num(prev.last_ts));
+    let drx = rx - num(prev.last_rx), dtx = tx - num(prev.last_tx);
+    if (drx < 0) drx = rx; // counter wrap / reboot: restart from current value
+    if (dtx < 0) dtx = tx;
+    rxSpeed = drx / dt; txSpeed = dtx / dt;
+    await db.prepare("INSERT INTO monthly (server_id, period, rx_bytes, tx_bytes) VALUES (?, ?, ?, ?) ON CONFLICT(server_id, period) DO UPDATE SET rx_bytes = rx_bytes + excluded.rx_bytes, tx_bytes = tx_bytes + excluded.tx_bytes")
+      .bind(srv.id, periodKey(srv, nowSec), drx, dtx).run();
+  }
+  let spark = [];
+  try { spark = JSON.parse(prev?.spark || "[]"); } catch { }
+  spark.push(Math.round((rxSpeed + txSpeed) * 10) / 10);
+  spark = spark.slice(-60);
+
+  // Server-blob fields learned from the agent (same as old handle_report).
+  let srvChanged = false;
+  const cc = String(payload.country || "").trim().toLowerCase();
+  if (/^[a-z]{2}$/.test(cc) && !srv.country) { srv.country = cc; srvChanged = true; }
+  const osName = String(payload.os || "").trim();
+  if (osName && osName !== (srv.os || "")) { srv.os = osName; srvChanged = true; }
+  for (const key of ["arch", "virt"]) {
+    const val = cleanSysinfo(payload[key]);
+    if (val && val !== (srv[key] || "")) { srv[key] = val; srvChanged = true; }
+  }
+  const created = cleanCreated(payload.created, nowSec);
+  if (created && created !== (srv.created || "")) { srv.created = created; srvChanged = true; }
+  // vnstat calendar-month baseline (only for reset_day=1, same as old panel)
+  if (payload.vnstat_rx !== null && payload.vnstat_rx !== undefined &&
+      payload.vnstat_tx !== null && payload.vnstat_tx !== undefined &&
+      (Math.trunc(num(srv.reset_day, 1)) || 1) === 1) {
+    const pkeyV = periodKey({ ...srv, reset_day: 1 }, nowSec);
+    const m = await db.prepare("SELECT rx_bytes, tx_bytes FROM monthly WHERE server_id = ? AND period = ?").bind(srv.id, pkeyV).first();
+    const offRx = Math.max(0, Math.trunc(num(payload.vnstat_rx)) - num(m?.rx_bytes));
+    const offTx = Math.max(0, Math.trunc(num(payload.vnstat_tx)) - num(m?.tx_bytes));
+    if (String(srv.vnstat_period || "") !== pkeyV ||
+        Math.abs(num(srv.vnstat_rx) - offRx) > 1048576 || Math.abs(num(srv.vnstat_tx) - offTx) > 1048576) {
+      srv.vnstat_rx = offRx; srv.vnstat_tx = offTx; srv.vnstat_period = pkeyV; srvChanged = true;
+    }
+  }
+  const ip = String(payload.ip || "").trim();
+  let ipMsg = "";
+  if (ip && ip !== (srv.last_ip || "")) {
+    const oldIp = srv.last_ip || "";
+    srv.last_ip = ip; srvChanged = true;
+    if (oldIp) ipMsg = `🌐 IP 变更：${srv.name || srv.id} 的出口 IP 从 ${oldIp} 变成了 ${ip}`;
+  }
+  if (srvChanged) await saveServer(db, srv);
+  if (ipMsg) {
+    if (alertsOf(settings).enabled !== false) await notify(settings, ipMsg, fetchFn);
+    await addEvent(db, srv.id, "ip", ipMsg, nowSec);
+  }
+
+  // History sample: at most 1/min/server, only with a real computed speed.
+  let histMin = num(prev?.hist_min);
+  const minute = Math.floor(nowSec / 60);
+  if (hadLast && histMin !== minute) {
+    histMin = minute;
+    const memTotal = numOrNull(payload.mem_total), memUsed = numOrNull(payload.mem_used);
+    const diskTotal = numOrNull(payload.disk_total), diskUsed = numOrNull(payload.disk_used);
+    const pings = [null, null, null], losses = [null, null, null];
+    (payload.pings || []).forEach((p, i) => {
+      if (!p || typeof p !== "object") return;
+      const idx = CARRIER_IDX[String(p.label || "")] ?? (i < 3 ? i : null);
+      if (idx === null || idx > 2) return;
+      pings[idx] = numOrNull(p.ms);
+      losses[idx] = numOrNull(p.loss);
+    });
+    await db.prepare("INSERT OR IGNORE INTO history (server_id, ts, cpu_pct, mem_pct, disk_pct, rx_speed, tx_speed, ping1, ping2, ping3, loss1, loss2, loss3) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(srv.id, nowSec, numOrNull(payload.cpu_pct),
+        memTotal && memUsed !== null ? memUsed / memTotal * 100 : null,
+        diskTotal && diskUsed !== null ? diskUsed / diskTotal * 100 : null,
+        rxSpeed, txSpeed, pings[0], pings[1], pings[2], losses[0], losses[1], losses[2]).run();
+  }
+  await db.prepare("INSERT INTO state (server_id, last_ts, last_rx, last_tx, rx_speed, tx_speed, spark, payload, hist_min) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(server_id) DO UPDATE SET last_ts = excluded.last_ts, last_rx = excluded.last_rx, last_tx = excluded.last_tx, rx_speed = excluded.rx_speed, tx_speed = excluded.tx_speed, spark = excluded.spark, payload = excluded.payload, hist_min = excluded.hist_min")
+    .bind(srv.id, nowSec, rx, tx, rxSpeed, txSpeed, JSON.stringify(spark), JSON.stringify(payload), histMin).run();
+  await db.prepare("INSERT INTO reports (server_id, ts, rx_total, tx_total) VALUES (?, ?, ?, ?)").bind(srv.id, nowSec, rx, tx).run();
+
+  const pkey = periodKey(srv, nowSec);
+  const m = await db.prepare("SELECT rx_bytes, tx_bytes FROM monthly WHERE server_id = ? AND period = ?").bind(srv.id, pkey).first();
+  return { ok: true, throttle: throttleInstruction(srv, nowSec, num(m?.rx_bytes), num(m?.tx_bytes)), update: {} };
+}
+
+// ---------- pairing ----------
+async function handlePair(req, db, nowSec) {
+  const { data, error } = await readJson(req);
+  if (error) return json({ status: "error" }, error);
+  const ip = clientIp(req);
+  const hitRow = await db.prepare("SELECT hits FROM pair_hits WHERE ip = ?").bind(ip).first();
+  let hits = [];
+  try { hits = JSON.parse(hitRow?.hits || "[]"); } catch { }
+  hits = hits.filter((t) => nowSec - t < 60);
+  hits.push(nowSec);
+  await db.prepare("INSERT INTO pair_hits (ip, hits) VALUES (?, ?) ON CONFLICT(ip) DO UPDATE SET hits = excluded.hits")
+    .bind(ip, JSON.stringify(hits)).run();
+  if (hits.length > 10) return json({ status: "error" }, 429);
+  const agentId = String(data.agent_id || "").trim();
+  const hostname = String(data.hostname || "").trim().slice(0, 64).replace(/[^A-Za-z0-9._\- ]/g, "") || "?";
+  if (!/^[A-Za-z0-9\-_]{8,64}$/.test(agentId)) return json({ status: "error" }, 400);
+  const binding = await db.prepare("SELECT server_id FROM bindings WHERE agent_id = ?").bind(agentId).first();
+  if (binding) {
+    const servers = await getServers(db);
+    const srv = servers.find((s) => s.id === binding.server_id);
+    if (srv) return json({ status: "bound", server_id: srv.id, token: srv.token || "" });
+    await db.prepare("DELETE FROM bindings WHERE agent_id = ?").bind(agentId).run();
+  }
+  const cnt = await db.prepare("SELECT COUNT(*) AS c FROM pairing").first();
+  const old = await db.prepare("SELECT first_ts FROM pairing WHERE agent_id = ?").bind(agentId).first();
+  if (!old && num(cnt?.c) >= 50) {
+    await db.prepare("DELETE FROM pairing WHERE agent_id IN (SELECT agent_id FROM pairing ORDER BY last_ts LIMIT 1)").run();
+  }
+  await db.prepare("INSERT INTO pairing (agent_id, hostname, ip, first_ts, last_ts) VALUES (?, ?, ?, ?, ?) ON CONFLICT(agent_id) DO UPDATE SET hostname = excluded.hostname, ip = excluded.ip, last_ts = excluded.last_ts")
+    .bind(agentId, hostname, ip, nowSec, nowSec).run();
+  return json({ status: "pending" });
+}
+
+// ---------- settings CRUD ----------
+function normalizeServerInput(body, existing = {}) {
+  const srv = { ...existing };
+  if (body.name !== undefined) srv.name = String(body.name).trim() || srv.id;
+  if (body.country !== undefined) {
+    const cc = String(body.country || "").trim().toLowerCase();
+    srv.country = /^[a-z]{2}$/.test(cc) ? cc : "";
+  }
+  if (body.flag !== undefined) srv.flag = String(body.flag || "").slice(0, 16);
+  if (body.tags !== undefined) srv.tags = Array.isArray(body.tags) ? body.tags.map(String).slice(0, 10) : [];
+  if (body.quota_gb !== undefined) srv.quota_gb = Math.max(0, num(body.quota_gb));
+  if (body.net_mode !== undefined) srv.net_mode = ["tx", "rx", "both", "max"].includes(body.net_mode) ? body.net_mode : "tx";
+  if (body.reset_day !== undefined) srv.reset_day = Math.max(1, Math.min(28, Math.trunc(num(body.reset_day, 1)) || 1));
+  if (body.period_tz !== undefined) srv.period_tz = body.period_tz === "utc" ? "utc" : "local";
+  if (body.expire_date !== undefined) {
+    const exp = String(body.expire_date || "").trim();
+    srv.expire_date = /^\d{4}-\d{2}-\d{2}$/.test(exp) ? exp : "";
+  }
+  if (body.show_alive !== undefined) srv.show_alive = !!body.show_alive;
+  if (body.created_manual !== undefined) srv.created_manual = cleanCreated(body.created_manual) || "";
+  if (body.throttle !== undefined) {
+    const th = body.throttle || {};
+    srv.throttle = { enabled: !!th.enabled, pct: num(th.pct, 80), mbps: num(th.mbps, 5) };
+  }
+  if (body.cutoff !== undefined) {
+    const co = body.cutoff || {};
+    srv.cutoff = { enabled: !!co.enabled, pct: num(co.pct, 95) };
+  }
+  if (body.used_offset_gb !== undefined && body.used_offset_gb !== null && body.used_offset_gb !== "") {
+    srv.used_offset = Math.round(num(body.used_offset_gb) * 1000 ** 3);
+    srv.used_offset_period = periodKey(srv, Math.floor(Date.now() / 1000));
+  }
+  if (body.used_offset !== undefined) srv.used_offset = Math.trunc(num(body.used_offset));
+  if (body.used_offset_period !== undefined) srv.used_offset_period = String(body.used_offset_period || "");
+  return srv;
+}
+async function createServer(db, body) {
+  const id = String(body.id || "").trim();
+  if (!/^[A-Za-z0-9\-_]+$/.test(id)) {
+    return { error: "服务器 ID 只能用英文字母、数字、- 和 _（不能有空格或中文），如 oracle、dedirock-la", status: 400 };
+  }
+  const servers = await getServers(db);
+  if (servers.some((s) => s.id === id)) {
+    return { error: `服务器 ID「${id}」已经存在，不能重复建档（原档案和 Token 不受影响）`, status: 409 };
+  }
+  let srv = {
+    id, name: String(body.name || id).trim() || id, token: String(body.token || "") || randToken(),
+    flag: "", country: "", tags: [], quota_gb: 0, reset_day: 1, net_mode: "tx",
+    expire_date: "", last_ip: "",
+    period_tz: isOracleServer({ id, name: body.name }) ? "utc" : "local",
+    show_alive: isOracleServer({ id, name: body.name }), created_manual: "",
+    throttle: { enabled: false, pct: 80, mbps: 5 }, cutoff: { enabled: false, pct: 95 },
+  };
+  srv = normalizeServerInput(body, srv);
+  srv.id = id;
+  if (!srv.token) srv.token = randToken();
+  const sort = servers.length ? Math.max(...servers.map((_, i) => i)) + 1 : 0;
+  await saveServer(db, srv, sort);
+  return { server: srv };
+}
+
+// ---------- export / import ----------
+async function exportData(db, settings, includeHistory, nowSec) {
+  const servers = await getServers(db);
+  const monthly = ((await db.prepare("SELECT server_id, period, rx_bytes, tx_bytes FROM monthly").all()).results || []);
+  const bindings = ((await db.prepare("SELECT agent_id, server_id FROM bindings").all()).results || []);
+  const out = {
+    format: "vps-panel-cf", version: 1, exported_at: new Date(nowSec * 1000).toISOString(),
+    settings: {
+      dashboard_user: settings.dashboard_user || "admin",
+      dashboard_password: settings.dashboard_password || "",
+      site_title: settings.site_title || "", bg_color: settings.bg_color || "",
+      alerts: alertsOf(settings),
+    },
+    servers, monthly, bindings,
+  };
+  if (includeHistory) {
+    out.history = ((await db.prepare("SELECT * FROM history ORDER BY server_id, ts").all()).results || []);
+  }
+  return out;
+}
+// Accepts: (a) vps-panel-cf export, (b) {config: <old config.json>, history?,
+// monthly?}, (c) raw old config.json object. History rows are appended
+// (INSERT OR IGNORE on server_id+ts) so the import script can chunk them.
+export async function importData(db, data, nowSec) {
+  const isCf = data && data.format === "vps-panel-cf";
+  const cfg = isCf ? null : (data?.config || data || {});
+  const serversIn = isCf ? (data.servers || []) : (cfg.servers || []);
+  let mustReset = false;
+  if (Array.isArray(serversIn) && serversIn.length) {
+    await db.prepare("DELETE FROM servers").run();
+    let sort = 0;
+    for (const raw of serversIn) {
+      if (!raw || !raw.id) continue;
+      const srv = { ...raw };
+      if (!srv.token) srv.token = randToken();
+      await saveServer(db, srv, sort++);
+    }
+  }
+  const settingsIn = isCf ? (data.settings || {}) : cfg;
+  if (settingsIn.dashboard_user) await setSetting(db, "dashboard_user", settingsIn.dashboard_user);
+  if (settingsIn.site_title !== undefined && settingsIn.site_title !== "") await setSetting(db, "site_title", settingsIn.site_title);
+  if (settingsIn.bg_color) await setSetting(db, "bg_color", settingsIn.bg_color);
+  if (settingsIn.alerts) await setSetting(db, "alerts", JSON.stringify(settingsIn.alerts));
+  const pwd = settingsIn.dashboard_password || "";
+  if (pwd) {
+    await setSetting(db, "dashboard_password", pwd);
+    if (String(pwd).startsWith("scrypt$")) {
+      // Workers cannot verify scrypt: force reset via /setup.
+      mustReset = true;
+      await setSetting(db, "must_reset_password", "1");
+    } else {
+      await setSetting(db, "must_reset_password", "0");
+    }
+  }
+  let monthlyCount = 0;
+  for (const m of data.monthly || []) {
+    await db.prepare("INSERT INTO monthly (server_id, period, rx_bytes, tx_bytes) VALUES (?, ?, ?, ?) ON CONFLICT(server_id, period) DO UPDATE SET rx_bytes = excluded.rx_bytes, tx_bytes = excluded.tx_bytes")
+      .bind(m.server_id, m.period, Math.trunc(num(m.rx_bytes)), Math.trunc(num(m.tx_bytes))).run();
+    monthlyCount++;
+  }
+  for (const b of data.bindings || []) {
+    await db.prepare("INSERT INTO bindings (agent_id, server_id) VALUES (?, ?) ON CONFLICT(agent_id) DO UPDATE SET server_id = excluded.server_id")
+      .bind(b.agent_id, b.server_id).run();
+  }
+  let historyCount = 0;
+  const hist = data.history || [];
+  if (Array.isArray(hist) && hist.length) {
+    const stmts = hist.filter((r) => r && r.server_id && r.ts).map((r) =>
+      db.prepare("INSERT OR IGNORE INTO history (server_id, ts, cpu_pct, mem_pct, disk_pct, rx_speed, tx_speed, ping1, ping2, ping3, loss1, loss2, loss3) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(r.server_id, Math.trunc(num(r.ts)), numOrNull(r.cpu_pct), numOrNull(r.mem_pct), numOrNull(r.disk_pct),
+          numOrNull(r.rx_speed), numOrNull(r.tx_speed), numOrNull(r.ping1), numOrNull(r.ping2), numOrNull(r.ping3),
+          numOrNull(r.loss1), numOrNull(r.loss2), numOrNull(r.loss3)));
+    if (db.batch) await db.batch(stmts);
+    else for (const s of stmts) await s.run();
+    historyCount = stmts.length;
+  }
+  const servers = await getServers(db);
+  return { ok: true, servers: servers.length, monthly: monthlyCount, history: historyCount, must_reset_password: mustReset };
+}
+
+// ---------- cron: alerts + prune ----------
+export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetchFn = fetch) {
+  const db = env.DB;
+  const settings = await getSettings(db);
+  const alerts = alertsOf(settings);
+  const sent = [];
+  async function alertOnce(key, serverId, kind, msg) {
+    const row = await db.prepare("SELECT 1 AS x FROM sent_alerts WHERE key = ?").bind(key).first();
+    if (row) return false;
+    await notify(settings, msg, fetchFn);
+    await db.prepare("INSERT OR IGNORE INTO sent_alerts (key, ts) VALUES (?, ?)").bind(key, nowSec).run();
+    await addEvent(db, serverId, kind, msg, nowSec);
+    sent.push(msg);
+    return true;
+  }
+  if (alerts.enabled !== false) {
+    const servers = await getServers(db);
+    const thresholds = Array.isArray(alerts.traffic_thresholds) && alerts.traffic_thresholds.length
+      ? alerts.traffic_thresholds : [80, 90, 100];
+    const offlineSec = num(alerts.offline_minutes, 5) * 60;
+    for (const srv of servers) {
+      const name = srv.name || srv.id;
+      const quota = num(srv.quota_gb) * 1000 ** 3;
+      if (quota > 0) {
+        const pkey = periodKey(srv, nowSec);
+        const m = await db.prepare("SELECT rx_bytes, tx_bytes FROM monthly WHERE server_id = ? AND period = ?").bind(srv.id, pkey).first();
+        const used = monthlyUsed(srv, pkey, num(m?.rx_bytes), num(m?.tx_bytes));
+        const pct = used / quota * 100;
+        for (const th of thresholds) {
+          if (pct >= num(th)) {
+            await alertOnce(`traffic:${srv.id}:${pkey}:${th}`, srv.id, "traffic",
+              `⚠️ 流量告警：${name} 本周期已用 ${pct.toFixed(1)}%（${fmtGb(used)} / ${fmtGb(quota)}），达到 ${th}% 阈值`);
+          }
+        }
+      }
+      const st = await db.prepare("SELECT last_ts, payload FROM state WHERE server_id = ?").bind(srv.id).first();
+      const lastTs = num(st?.last_ts);
+      const okey = `offline:${srv.id}`;
+      if (lastTs && nowSec - lastTs > offlineSec) {
+        const lastStr = new Date((lastTs + 8 * 3600) * 1000).toISOString().slice(5, 16).replace("T", " ");
+        await alertOnce(okey, srv.id, "offline",
+          `🔴 离线告警：${name} 已超过 ${Math.trunc(offlineSec / 60)} 分钟没有上报，最后在线 ${lastStr}（北京时间）`);
+      } else if (lastTs) {
+        const row = await db.prepare("SELECT 1 AS x FROM sent_alerts WHERE key = ?").bind(okey).first();
+        if (row) {
+          const msg = `🟢 已恢复：${name} 重新上线`;
+          await notify(settings, msg, fetchFn);
+          await db.prepare("DELETE FROM sent_alerts WHERE key = ?").bind(okey).run();
+          await addEvent(db, srv.id, "online", msg, nowSec);
+          sent.push(msg);
+        }
+      }
+      let payload = {};
+      try { payload = JSON.parse(st?.payload || "{}"); } catch { }
+      const dTotal = num(payload.disk_total), dUsed = num(payload.disk_used);
+      if (dTotal > 0 && dUsed / dTotal * 100 >= 90) {
+        await alertOnce(`disk:${srv.id}:${beijingDateStr(nowSec)}`, srv.id, "disk",
+          `💽 磁盘告警：${name} 磁盘已用 ${(dUsed / dTotal * 100).toFixed(1)}%（${fmtGb(dUsed)} / ${fmtGb(dTotal)}），快满了`);
+      }
+      const exp = String(srv.expire_date || "").trim();
+      const daysLeft = expireDays(srv, nowSec);
+      if (exp && daysLeft !== null) {
+        if (daysLeft < 0) {
+          await alertOnce(`expiry:${srv.id}:${exp}:past`, srv.id, "expiry",
+            `⏰ 已过期：${name} 已于 ${exp} 到期（过期 ${-daysLeft} 天），请尽快续费`);
+        } else {
+          for (const th of [7, 3, 1, 0]) {
+            if (daysLeft <= th) {
+              await alertOnce(`expiry:${srv.id}:${exp}:${th}`, srv.id, "expiry",
+                daysLeft === 0 ? `⏰ 今天到期：${name} 今天（${exp}）到期，请尽快续费`
+                  : `⏰ 即将到期：${name} 将于 ${exp} 到期，只剩 ${daysLeft} 天`);
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+  // Prune: history >35d, reports >48h (SLA window), events keep latest 200,
+  // stale login fails / pair hits.
+  await db.prepare("DELETE FROM history WHERE ts < ?").bind(nowSec - 35 * 24 * 3600).run();
+  await db.prepare("DELETE FROM reports WHERE ts < ?").bind(nowSec - 48 * 3600).run();
+  await db.prepare("DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY ts DESC, id DESC LIMIT 200)").run();
+  await db.prepare("DELETE FROM login_fails WHERE locked_until < ? AND alerted_ts < ?").bind(nowSec - 86400, nowSec - 86400).run();
+  return { sent };
+}
+
+// ---------- router ----------
+export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor(Date.now() / 1000)) {
+  const db = env.DB;
+  const url = new URL(req.url);
+  const path = url.pathname;
+  const method = req.method;
+  const settings = await getSettings(db);
+  // Optional first-password seeding from a Worker secret (documented in README).
+  if (needsSetup(settings) && env.ADMIN_PASSWORD && settings.must_reset_password !== "1") {
+    settings.dashboard_user = env.ADMIN_USER || settings.dashboard_user || "admin";
+    settings.dashboard_password = await hashPassword(env.ADMIN_PASSWORD);
+    await setSetting(db, "dashboard_user", settings.dashboard_user);
+    await setSetting(db, "dashboard_password", settings.dashboard_password);
+    await setSetting(db, "must_reset_password", "0");
+  }
+
+  if (path === "/login" && method === "GET") {
+    if (await sessionOk(req, settings, nowSec)) return new Response(null, { status: 302, headers: { Location: "/" } });
+    return html(pageWithTitle(LOGIN_HTML, settings, { __LOGIN_ERROR__: "" }));
+  }
+  if (path === "/login" && method === "POST") {
+    const { text, error } = await readBody(req);
+    if (error) return new Response("too large", { status: error });
+    let user = "", pwd = "";
+    if ((req.headers.get("Content-Type") || "").includes("application/json")) {
+      try { const d = JSON.parse(text || "{}"); user = d.username || ""; pwd = d.password || ""; } catch { }
+    } else {
+      const form = new URLSearchParams(text);
+      user = form.get("username") || ""; pwd = form.get("password") || "";
+    }
+    const ip = clientIp(req);
+    const loginErr = async (msg) => (req.headers.get("Content-Type") || "").includes("application/json")
+      ? json({ error: msg }, 401)
+      : html(pageWithTitle(LOGIN_HTML, settings, { __LOGIN_ERROR__: msg }));
+    if (await loginLocked(db, ip, nowSec)) return loginErr("输错太多次，已临时锁定，请 15 分钟后再试");
+    if (needsSetup(settings)) return loginErr("还没设置登录密码（或旧密码需重设），请先打开 /setup 设置");
+    const v = await verifyPassword(pwd, settings.dashboard_password || "");
+    const ok = user === (settings.dashboard_user || "admin") && v.ok;
+    if (!ok) {
+      await noteLoginFail(db, settings, ip, nowSec, fetchFn);
+      return loginErr("用户名或密码不对，请重试");
+    }
+    if (v.legacy) {
+      settings.dashboard_password = await hashPassword(pwd);
+      await setSetting(db, "dashboard_password", settings.dashboard_password);
+    }
+    await clearLoginFails(db, ip);
+    const cookie = await issueSession(db, settings, nowSec);
+    if ((req.headers.get("Content-Type") || "").includes("application/json")) {
+      return json({ ok: true }, 200, { "Set-Cookie": cookie });
+    }
+    return new Response(null, { status: 302, headers: { Location: "/", "Set-Cookie": cookie } });
+  }
+  if (path === "/setup" && method === "GET") {
+    if (!needsSetup(settings)) return new Response(null, { status: 302, headers: { Location: "/login" } });
+    return html(pageWithTitle(SETUP_HTML, settings, { __SETUP_ERROR__: "" }));
+  }
+  if (path === "/setup" && method === "POST") {
+    if (!sameOrigin(req)) return json({ error: "跨站请求已拒绝" }, 403);
+    if (!needsSetup(settings)) return json({ error: "密码已经设置好了" }, 409);
+    const { text, error } = await readBody(req);
+    if (error) return new Response("too large", { status: error });
+    let user = "", pwd = "", pwd2 = "", token = "";
+    if ((req.headers.get("Content-Type") || "").includes("application/json")) {
+      try { const d = JSON.parse(text || "{}"); user = d.username || ""; pwd = d.password || ""; pwd2 = d.password2 ?? pwd; token = d.setup_token || ""; } catch { }
+    } else {
+      const form = new URLSearchParams(text);
+      user = form.get("username") || ""; pwd = form.get("password") || "";
+      pwd2 = form.get("password2") || ""; token = form.get("setup_token") || "";
+    }
+    const setupErr = (msg) => (req.headers.get("Content-Type") || "").includes("application/json")
+      ? json({ error: msg }, 400)
+      : html(pageWithTitle(SETUP_HTML, settings, { __SETUP_ERROR__: msg }));
+    if (env.SETUP_TOKEN && !timingSafeEqual(token, env.SETUP_TOKEN)) return setupErr("设置口令不对");
+    if (!user.trim()) return setupErr("用户名不能为空");
+    if (!pwd) return setupErr("密码不能为空");
+    if (pwd !== pwd2) return setupErr("两次输入的密码不一致");
+    settings.dashboard_user = user.trim();
+    settings.dashboard_password = await hashPassword(pwd);
+    await setSetting(db, "dashboard_user", settings.dashboard_user);
+    await setSetting(db, "dashboard_password", settings.dashboard_password);
+    await setSetting(db, "must_reset_password", "0");
+    const cookie = await issueSession(db, settings, nowSec);
+    if ((req.headers.get("Content-Type") || "").includes("application/json")) return json({ ok: true }, 200, { "Set-Cookie": cookie });
+    return new Response(null, { status: 302, headers: { Location: "/", "Set-Cookie": cookie } });
+  }
+  if (path === "/logout" && method === "POST") {
+    return json({ ok: true }, 200, { "Set-Cookie": "vps_session=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax" });
+  }
+
+  // Agent endpoints (token / pairing, no login session).
+  if (path === "/api/pair" && method === "POST") return handlePair(req, db, nowSec);
+  if (path === "/api/report" && method === "POST") {
+    const token = req.headers.get("X-Token") || req.headers.get("X-Agent-Token") || "";
+    const servers = await getServers(db);
+    const srv = token ? servers.find((s) => timingSafeEqual(String(s.token || ""), token)) : null;
+    if (!srv) return new Response("forbidden", { status: 403 });
+    const { data, error } = await readJson(req);
+    if (error) return new Response("bad request", { status: error });
+    return json(await handleReport(db, settings, srv, data, nowSec, fetchFn));
+  }
+
+  // Everything below needs login.
+  const authed = await authOk(req, env, settings, nowSec, fetchFn);
+  if (path === "/" && method === "GET") {
+    if (!authed) return new Response(null, { status: 302, headers: { Location: needsSetup(settings) ? "/setup" : "/login" } });
+    return html(pageWithTitle(DASHBOARD_HTML, settings));
+  }
+  if (path === "/settings" && method === "GET") {
+    if (!authed) return new Response(null, { status: 302, headers: { Location: "/login" } });
+    return html(pageWithTitle(SETTINGS_HTML, settings));
+  }
+  if (!authed) return needAuth();
+  if (method !== "GET" && !sameOrigin(req)) return json({ error: "跨站请求已拒绝" }, 403);
+
+  if (path === "/api/state" && method === "GET") return json(await statePayload(db, nowSec));
+  if (path === "/api/events" && method === "GET") {
+    return json(((await db.prepare("SELECT ts, server_id, kind, text FROM events ORDER BY ts DESC, id DESC LIMIT 30").all()).results || []));
+  }
+  if (path === "/api/pairing" && method === "GET") {
+    return json(((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts").all()).results || []));
+  }
+  if (path === "/api/history" && method === "GET") {
+    const data = await historyApi(db, await getServers(db), url.searchParams.get("id") || "", url.searchParams.get("range") || "24h", nowSec);
+    return data ? json(data) : json({ status: "error" }, 404);
+  }
+  if (path === "/api/compare" && method === "GET") {
+    return json(await compareApi(db, await getServers(db), url.searchParams.get("metric") || "ping1", url.searchParams.get("range") || "24h", nowSec));
+  }
+  if (path === "/api/order" && method === "POST") {
+    const { data, error } = await readJson(req);
+    if (error) return json({ status: "error" }, error);
+    const order = (data.order || []).map(String);
+    const servers = await getServers(db);
+    const ids = servers.map((s) => s.id);
+    if (order.length !== ids.length || new Set(order).size !== ids.length || !order.every((id) => ids.includes(id))) {
+      return json({ status: "error" }, 400);
+    }
+    for (let i = 0; i < order.length; i++) {
+      await db.prepare("UPDATE servers SET sort = ? WHERE id = ?").bind(i, order[i]).run();
+    }
+    return json({ status: "ok" });
+  }
+  if (path === "/api/unthrottle" && method === "POST") {
+    const { data, error } = await readJson(req);
+    if (error) return json({ status: "error" }, error);
+    const servers = await getServers(db);
+    const srv = servers.find((s) => s.id === String(data.server_id || ""));
+    if (!srv) return json({ status: "error" }, 400);
+    srv.throttle_cleared_until = nextResetTs(srv, nowSec);
+    await saveServer(db, srv);
+    const nr = beijingDateStr(srv.throttle_cleared_until).slice(5);
+    await addEvent(db, srv.id, "throttle", `🔓 手动解除了 ${srv.name || srv.id} 的限速/断流（到 ${nr} 号重置前不再执行）`, nowSec);
+    return json({ status: "ok" });
+  }
+  if (path === "/api/pairing/approve" && method === "POST") {
+    const { data, error } = await readJson(req);
+    if (error) return json({ error: "请求格式不对" }, error);
+    const servers = await getServers(db);
+    const srv = servers.find((s) => s.id === String(data.server_id || ""));
+    if (!srv) return json({ error: "只能绑到已有服务器：先在设置页新建服务器档案，再批准绑定" }, 400);
+    const pending = await db.prepare("SELECT agent_id FROM pairing WHERE agent_id = ?").bind(String(data.agent_id || "")).first();
+    if (!pending) return json({ error: "这个 Agent 不在待绑定列表里（可能已批准或已拒绝）" }, 404);
+    await db.prepare("INSERT INTO bindings (agent_id, server_id) VALUES (?, ?) ON CONFLICT(agent_id) DO UPDATE SET server_id = excluded.server_id")
+      .bind(String(data.agent_id), srv.id).run();
+    await db.prepare("DELETE FROM pairing WHERE agent_id = ?").bind(String(data.agent_id)).run();
+    return json({ ok: true, server_id: srv.id });
+  }
+  if (path === "/api/pairing/reject" && method === "POST") {
+    const { data, error } = await readJson(req);
+    if (error) return json({ error: "请求格式不对" }, error);
+    await db.prepare("DELETE FROM pairing WHERE agent_id = ?").bind(String(data.agent_id || "")).run();
+    return json({ ok: true });
+  }
+
+  // Settings APIs
+  if (path === "/api/settings" && method === "GET") {
+    return json({
+      site_title: settings.site_title || "Boss j的服务器",
+      bg_color: validColor(settings.bg_color) ? settings.bg_color : "#eef1f4",
+      dashboard_user: settings.dashboard_user || "admin",
+      alerts: alertsOf(settings),
+      servers: await getServers(db),
+      pairing: ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts").all()).results || []),
+    });
+  }
+  if (path === "/api/settings/servers" && method === "POST") {
+    const { data, error } = await readJson(req);
+    if (error) return json({ error: "请求格式不对" }, error);
+    const r = await createServer(db, data);
+    return r.error ? json({ error: r.error }, r.status) : json({ ok: true, server: r.server });
+  }
+  const srvMatch = path.match(/^\/api\/settings\/servers\/([^/]+)$/);
+  if (srvMatch && (method === "PUT" || method === "DELETE")) {
+    const id = decodeURIComponent(srvMatch[1]);
+    const servers = await getServers(db);
+    const srv = servers.find((s) => s.id === id);
+    if (!srv) return json({ error: "服务器不存在" }, 404);
+    if (method === "DELETE") {
+      await db.prepare("DELETE FROM servers WHERE id = ?").bind(id).run();
+      await db.prepare("DELETE FROM state WHERE server_id = ?").bind(id).run();
+      await db.prepare("DELETE FROM monthly WHERE server_id = ?").bind(id).run();
+      await db.prepare("DELETE FROM history WHERE server_id = ?").bind(id).run();
+      await db.prepare("DELETE FROM reports WHERE server_id = ?").bind(id).run();
+      await db.prepare("DELETE FROM bindings WHERE server_id = ?").bind(id).run();
+      return json({ ok: true });
+    }
+    const { data, error } = await readJson(req);
+    if (error) return json({ error: "请求格式不对" }, error);
+    let updated = normalizeServerInput(data, srv);
+    updated.id = id; // ID cannot be renamed (history/monthly key on it)
+    if (data.rotate_token) updated.token = randToken();
+    else if (data.token) updated.token = String(data.token);
+    await saveServer(db, updated);
+    return json({ ok: true, server: updated });
+  }
+  if (path === "/api/settings/alerts" && method === "POST") {
+    const { data, error } = await readJson(req);
+    if (error) return json({ error: "请求格式不对" }, error);
+    const alerts = {
+      enabled: data.enabled !== false,
+      offline_minutes: Math.max(1, num(data.offline_minutes, 5)),
+      traffic_thresholds: Array.isArray(data.traffic_thresholds) && data.traffic_thresholds.length
+        ? data.traffic_thresholds.map((x) => num(x)).filter((x) => x > 0) : [80, 90, 100],
+      telegram: { bot_token: String(data.telegram?.bot_token || ""), chat_id: String(data.telegram?.chat_id || "") },
+      serverchan_sendkey: String(data.serverchan_sendkey || ""),
+      webhook_url: String(data.webhook_url || ""),
+    };
+    await setSetting(db, "alerts", JSON.stringify(alerts));
+    return json({ ok: true, alerts });
+  }
+  if (path === "/api/settings/alerts/test" && method === "POST") {
+    const channels = await notify(settings, "✅ vps-panel-cf 测试推送：告警通道配置成功", fetchFn);
+    return json({ ok: true, channels });
+  }
+  if (path === "/api/settings/appearance" && method === "POST") {
+    const { data, error } = await readJson(req);
+    if (error) return json({ error: "请求格式不对" }, error);
+    if (data.site_title !== undefined) await setSetting(db, "site_title", String(data.site_title).slice(0, 64));
+    if (data.bg_color !== undefined) {
+      if (!validColor(data.bg_color)) return json({ error: "背景颜色格式不对，要像 #eef1f4" }, 400);
+      await setSetting(db, "bg_color", data.bg_color);
+    }
+    return json({ ok: true });
+  }
+  if (path === "/api/settings/password" && method === "POST") {
+    const { data, error } = await readJson(req);
+    if (error) return json({ error: "请求格式不对" }, error);
+    const v = await verifyPassword(data.current_password || "", settings.dashboard_password || "");
+    if (!v.ok) return json({ error: "当前密码不对" }, 401);
+    if (!data.new_password) return json({ error: "新密码不能为空" }, 400);
+    if (data.username) await setSetting(db, "dashboard_user", String(data.username).trim());
+    await setSetting(db, "dashboard_password", await hashPassword(data.new_password));
+    await setSetting(db, "must_reset_password", "0");
+    // Rotate session secret so old cookies stop working.
+    await setSetting(db, "session_secret", randToken(32));
+    return json({ ok: true });
+  }
+  if (path === "/api/settings/export" && method === "GET") {
+    return json(await exportData(db, settings, url.searchParams.get("history") === "1", nowSec));
+  }
+  if (path === "/api/settings/import" && method === "POST") {
+    const { data, error } = await readJson(req);
+    if (error) return json({ error: error === 413 ? "导入内容超过 1MB，请用 scripts/import-from-panel.mjs 分批导入历史" : "请求格式不对" }, error);
+    return json(await importData(db, data, nowSec));
+  }
+  return new Response("not found", { status: 404 });
+}
+
+export default {
+  fetch(req, env, ctx) { return handleFetch(req, env); },
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runCron(env, Math.floor((event.scheduledTime || Date.now()) / 1000)));
+  },
+};

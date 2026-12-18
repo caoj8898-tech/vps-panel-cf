@@ -1,0 +1,342 @@
+// vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
+// Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
+import { FakeD1 } from "./fake-d1.mjs";
+import worker, { handleFetch, runCron, periodKey, aliveDays, hashPassword, verifyPassword } from "../src/worker.js";
+
+let pass = 0, fail = 0;
+function ok(cond, name, extra = "") {
+  if (cond) { pass++; console.log("PASS", name); }
+  else { fail++; console.log("FAIL", name, extra); }
+}
+function eq(a, b, name) { ok(a === b, name, `got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); }
+
+const T0 = Math.floor(Date.UTC(2026, 11, 18, 4, 0, 0) / 1000); // 2026-12-18 12:00 Beijing
+function makeEnv() { return { DB: new FakeD1() }; }
+async function req(env, path, { method = "GET", body, headers = {}, now = T0, fetchFn } = {}) {
+  const init = { method, headers: { ...headers } };
+  if (body !== undefined) {
+    init.body = typeof body === "string" ? body : JSON.stringify(body);
+    if (!init.headers["Content-Type"]) init.headers["Content-Type"] = "application/json";
+  }
+  const r = await handleFetch(new Request("https://vpspanel.example" + path, init), env, fetchFn, now);
+  const text = await r.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { }
+  return { status: r.status, headers: r.headers, text, json };
+}
+const SPECIAL_PWD = "P@ss w0rd!#$%^&*()_+-=[]{}|;':\",./<>?`~中文";
+async function setupAdmin(env, pwd = SPECIAL_PWD) {
+  const r = await req(env, "/setup", { method: "POST", body: { username: "admin", password: pwd, password2: pwd } });
+  const cookie = (r.headers.get("Set-Cookie") || "").split(";")[0];
+  return { r, cookie, auth: { Cookie: cookie } };
+}
+// Realistic agent.sh payload (field names/types exactly as collect_and_send).
+function agentPayload(over = {}) {
+  return {
+    cpu_model: "AMD EPYC 7763", cores: 4, cpu_pct: 12.5,
+    mem_used: 2147483648, mem_total: 4294967296,
+    disk_used: 10737418240, disk_total: 53687091200,
+    rx_total: 1000000000, tx_total: 2000000000,
+    load1: 0.42, tcp: 37, uptime_sec: 864000,
+    pings: [
+      { label: "电信", ms: 168.2, loss: 0.0 },
+      { label: "联通", ms: 181.0, loss: 3.3 },
+      { label: "移动", ms: null, loss: 100.0 },
+    ],
+    tcp_retrans: 0.4, country: "us", ip: "170.9.26.154",
+    os: "Ubuntu 24.04 LTS", arch: "arm64", virt: "kvm",
+    created: "2026-10-05", vnstat_rx: null, vnstat_tx: null,
+    throttle_state: "none", agent_sha: "abc123",
+    ...over,
+  };
+}
+
+async function main() {
+  // --- password hashing / special symbols ---
+  {
+    const h = await hashPassword(SPECIAL_PWD);
+    ok(h.startsWith("pbkdf2-sha256$100000$"), "hash format pbkdf2-sha256");
+    eq((await verifyPassword(SPECIAL_PWD, h)).ok, true, "special-symbol password verifies");
+    eq((await verifyPassword(SPECIAL_PWD + "x", h)).ok, false, "wrong password rejected");
+    eq((await verifyPassword("x", "scrypt$c2FsdA==$aGFzaA==")).needsReset, true, "old scrypt hash forces reset");
+  }
+  // --- period boundary UTC vs local(Beijing) ---
+  {
+    // 2026-12-31 17:00 UTC = 2027-01-01 01:00 Beijing, reset_day=1
+    const ts = Math.floor(Date.UTC(2026, 11, 31, 17, 0, 0) / 1000);
+    eq(periodKey({ reset_day: 1, period_tz: "utc" }, ts), "2026-12-01", "period UTC boundary");
+    eq(periodKey({ reset_day: 1, period_tz: "local" }, ts), "2027-01-01", "period Beijing boundary");
+    // reset_day=27, 2026-12-26 20:00 UTC = 12-27 04:00 Beijing
+    const ts2 = Math.floor(Date.UTC(2026, 11, 26, 20, 0, 0) / 1000);
+    eq(periodKey({ reset_day: 27, period_tz: "utc" }, ts2), "2026-11-27", "period reset27 UTC");
+    eq(periodKey({ reset_day: 27, period_tz: "local" }, ts2), "2026-12-27", "period reset27 Beijing");
+  }
+  // --- alive days ---
+  {
+    eq(aliveDays({ show_alive: true, created_manual: "2026-10-02" }, T0), 78, "alive days manual 2026-10-02 -> 78 on 2026-12-18");
+    eq(aliveDays({ show_alive: false, created_manual: "2026-10-02" }, T0), null, "alive hidden when toggle off");
+    eq(aliveDays({ show_alive: true, created_manual: "", created: "2026-12-18" }, T0), 1, "alive day 1 on creation day");
+    eq(aliveDays({ show_alive: true, created_manual: "2999-01-01" }, T0), null, "alive rejects future date");
+  }
+
+  const env = makeEnv();
+  // --- setup + login ---
+  {
+    const noauth = await req(env, "/api/state");
+    eq(noauth.status, 401, "state requires auth");
+    const { r, auth } = await setupAdmin(env);
+    eq(r.status, 200, "setup first password");
+    ok((r.headers.get("Set-Cookie") || "").includes("HttpOnly"), "session cookie HttpOnly");
+    ok((r.headers.get("Set-Cookie") || "").includes("Secure"), "session cookie Secure");
+    ok((r.headers.get("Set-Cookie") || "").includes("SameSite=Lax"), "session cookie SameSite=Lax");
+    const again = await req(env, "/setup", { method: "POST", body: { username: "x", password: "y", password2: "y" } });
+    eq(again.status, 409, "setup blocked after password set");
+    const bad = await req(env, "/login", { method: "POST", body: { username: "admin", password: "wrong" } });
+    eq(bad.status, 401, "login wrong password rejected");
+    const good = await req(env, "/login", { method: "POST", body: { username: "admin", password: SPECIAL_PWD } });
+    eq(good.status, 200, "login special-symbol password ok");
+    const home = await req(env, "/", { headers: auth });
+    eq(home.status, 200, "dashboard loads authed");
+    ok(home.text.includes("全部对比") && home.text.includes("设置"), "dashboard has compare + settings");
+    ok(home.text.includes("15000") && home.text.includes("visibilityState"), "dashboard 15s visible-only polling");
+    const settingsPage = await req(env, "/settings", { headers: auth });
+    ok(settingsPage.text.includes("待绑定的 Agent") && settingsPage.text.includes("#30d158"), "settings page + apple switch");
+    // CSRF same-origin
+    const csrf = await req(env, "/api/order", { method: "POST", headers: { ...auth, Origin: "https://evil.example" }, body: { order: [] } });
+    eq(csrf.status, 403, "cross-origin write rejected");
+    // 1MB body limit
+    const big = await req(env, "/api/settings/import", { method: "POST", headers: auth, body: "x".repeat(1048577) });
+    eq(big.status, 413, "1MB body limit");
+    var AUTH = auth;
+  }
+  // --- login lockout 5/10min -> 15min ---
+  {
+    const env2 = makeEnv();
+    await setupAdmin(env2, "correct horse");
+    const ipH = { "CF-Connecting-IP": "203.0.113.9" };
+    for (let i = 0; i < 5; i++) {
+      await req(env2, "/login", { method: "POST", headers: ipH, body: { username: "admin", password: "bad" + i } });
+    }
+    const locked = await req(env2, "/login", { method: "POST", headers: ipH, body: { username: "admin", password: "correct horse" } });
+    eq(locked.status, 401, "locked out after 5 fails even with right password");
+    ok((locked.json?.error || "").includes("锁定"), "lockout message");
+    const after = await req(env2, "/login", { method: "POST", headers: ipH, body: { username: "admin", password: "correct horse" }, now: T0 + 901 });
+    eq(after.status, 200, "login works after 15min lock expires");
+  }
+  // --- server CRUD + duplicate ID ---
+  let oracleToken, ddToken;
+  {
+    const c1 = await req(env, "/api/settings/servers", { method: "POST", headers: AUTH, body: { id: "oracle", name: "甲骨文-圣何塞", country: "us", quota_gb: 10000, net_mode: "tx", reset_day: 1, expire_date: "2027-10-02" } });
+    eq(c1.status, 200, "create server oracle");
+    oracleToken = c1.json.server.token;
+    eq(c1.json.server.period_tz, "utc", "oracle defaults period_tz utc");
+    eq(c1.json.server.show_alive, true, "oracle defaults show_alive on");
+    const dup = await req(env, "/api/settings/servers", { method: "POST", headers: AUTH, body: { id: "oracle", name: "dup" } });
+    eq(dup.status, 409, "duplicate server ID rejected exact match");
+    const c2 = await req(env, "/api/settings/servers", { method: "POST", headers: AUTH, body: { id: "dd", name: "DediRock", quota_gb: 2000, reset_day: 27 } });
+    ddToken = c2.json.server.token;
+    const badId = await req(env, "/api/settings/servers", { method: "POST", headers: AUTH, body: { id: "中文 id", name: "x" } });
+    eq(badId.status, 400, "invalid server ID rejected");
+    const upd = await req(env, "/api/settings/servers/oracle", { method: "PUT", headers: AUTH, body: { created_manual: "2026-10-02", throttle: { enabled: true, pct: 80, mbps: 5 }, cutoff: { enabled: true, pct: 95 } } });
+    eq(upd.json.server.created_manual, "2026-10-02", "update created_manual");
+    const order = await req(env, "/api/order", { method: "POST", headers: AUTH, body: { order: ["dd", "oracle"] } });
+    eq(order.status, 200, "drag order saved");
+    await req(env, "/api/order", { method: "POST", headers: AUTH, body: { order: ["oracle", "dd"] } });
+  }
+  // --- report ingestion + throttle directive ---
+  {
+    const noTok = await req(env, "/api/report", { method: "POST", body: agentPayload() });
+    eq(noTok.status, 403, "report without token rejected");
+    const r1 = await req(env, "/api/report", { method: "POST", headers: { "X-Token": oracleToken }, body: agentPayload() });
+    eq(r1.status, 200, "report accepted X-Token");
+    eq(r1.json.ok, true, "report response ok");
+    eq(r1.json.throttle.mode, "none", "throttle none under quota");
+    eq(r1.json.throttle.reset_day, 1, "throttle reset_day for agent sed parse");
+    ok(typeof r1.json.throttle.period === "string", "throttle period present");
+    // second report 60s later: +60MB tx, +30MB rx => speeds, monthly, history
+    const r2 = await req(env, "/api/report", {
+      method: "POST", headers: { "X-Token": oracleToken }, now: T0 + 60,
+      body: agentPayload({ rx_total: 1030000000, tx_total: 2060000000 }),
+    });
+    eq(r2.status, 200, "second report accepted");
+    const state = await req(env, "/api/state", { headers: AUTH, now: T0 + 60 });
+    const oracle = state.json.servers.find((s) => s.id === "oracle");
+    eq(oracle.online, true, "card online");
+    eq(oracle.tx_speed, 1000000, "tx speed computed");
+    eq(oracle.rx_speed, 500000, "rx speed computed");
+    eq(oracle.monthly.used, 60000000, "monthly tx used");
+    eq(oracle.alive_days, 78, "card alive days");
+    eq(oracle.arch, "arm64", "card arch");
+    eq(oracle.virt, "kvm", "card virt");
+    eq(oracle.pings.length, 3, "card three carriers");
+    ok(Array.isArray(state.json.events) && Array.isArray(state.json.pairing), "single /api/state includes events+pairing");
+    ok(oracle.spark.length >= 2, "sparkline data present");
+    // throttle: push used over 80% via used_offset, then report
+    await req(env, "/api/settings/servers/oracle", { method: "PUT", headers: AUTH, body: { used_offset_gb: 8500 } });
+    const r3 = await req(env, "/api/report", {
+      method: "POST", headers: { "X-Token": oracleToken }, now: T0 + 120,
+      body: agentPayload({ rx_total: 1031000000, tx_total: 2061000000 }),
+    });
+    eq(r3.json.throttle.mode, "limit", "throttle limit directive over 80%");
+    eq(r3.json.throttle.limit_mbps, 5, "throttle limit_mbps");
+    await req(env, "/api/settings/servers/oracle", { method: "PUT", headers: AUTH, body: { used_offset_gb: 9600 } });
+    const r4 = await req(env, "/api/report", {
+      method: "POST", headers: { "X-Token": oracleToken }, now: T0 + 180,
+      body: agentPayload({ rx_total: 1032000000, tx_total: 2062000000 }),
+    });
+    eq(r4.json.throttle.mode, "cutoff", "cutoff directive over 95%");
+    const un = await req(env, "/api/unthrottle", { method: "POST", headers: AUTH, now: T0 + 180, body: { server_id: "oracle" } });
+    eq(un.status, 200, "manual unthrottle");
+    const r5 = await req(env, "/api/report", {
+      method: "POST", headers: { "X-Token": oracleToken }, now: T0 + 240,
+      body: agentPayload({ rx_total: 1033000000, tx_total: 2063000000 }),
+    });
+    eq(r5.json.throttle.mode, "none", "unthrottle clears directive until reset");
+    await req(env, "/api/settings/servers/oracle", { method: "PUT", headers: AUTH, body: { used_offset_gb: 0 } });
+  }
+  // --- pairing approve bind-existing only / reject ---
+  {
+    const p1 = await req(env, "/api/pair", { method: "POST", body: { agent_id: "agent-uuid-0001", hostname: "dd-host" } });
+    eq(p1.json.status, "pending", "pair pending");
+    const badApprove = await req(env, "/api/pairing/approve", { method: "POST", headers: AUTH, body: { agent_id: "agent-uuid-0001", server_id: "nope" } });
+    eq(badApprove.status, 400, "approve to non-existing server rejected (no create-archive)");
+    const approve = await req(env, "/api/pairing/approve", { method: "POST", headers: AUTH, body: { agent_id: "agent-uuid-0001", server_id: "dd" } });
+    eq(approve.status, 200, "approve bind-existing");
+    const p2 = await req(env, "/api/pair", { method: "POST", body: { agent_id: "agent-uuid-0001", hostname: "dd-host" } });
+    eq(p2.json.status, "bound", "pair returns bound after approve");
+    eq(p2.json.token, ddToken, "pair returns server token");
+    await req(env, "/api/pair", { method: "POST", body: { agent_id: "agent-uuid-0002", hostname: "stranger" } });
+    const reject = await req(env, "/api/pairing/reject", { method: "POST", headers: AUTH, body: { agent_id: "agent-uuid-0002" } });
+    eq(reject.status, 200, "pair reject");
+    const list = await req(env, "/api/pairing", { headers: AUTH });
+    eq(list.json.length, 0, "pairing list empty after approve+reject");
+  }
+  // --- history / compare seeded ---
+  {
+    // Seed history directly: evening peak (Beijing 21:00 = 13:00 UTC) ping1 high for dd
+    const db = env.DB.db;
+    const ins = db.prepare("INSERT OR IGNORE INTO history VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    const dayStart = Math.floor(Date.UTC(2026, 11, 17, 16, 0, 0) / 1000); // Beijing 2026-12-18 00:00
+    for (let i = 0; i < 24; i++) {
+      const ts = dayStart + i * 3600;
+      const evening = i >= 20 && i < 23;
+      ins.run("oracle", ts, 10 + i, 50, 20, 1000, 2000, evening ? 200 : 100, 110, 120, 0, 1, 2);
+      ins.run("dd", ts, 20, 60, 30, 3000, 4000, evening ? 300 : 90, 95, 100, 5, 5, 5);
+    }
+    const hist = await req(env, "/api/history?id=oracle&range=24h", { headers: AUTH, now: dayStart + 24 * 3600 });
+    eq(hist.status, 200, "history api");
+    ok(hist.json.series.cpu.length > 0, "history cpu series bucketed");
+    eq(hist.json.bucket, 60, "history 24h bucket 1min");
+    ok(hist.json.stats.samples >= 24, "history samples counted");
+    ok(hist.json.series.loss.length > 0, "history loss avg series");
+    const hist7 = await req(env, "/api/history?id=oracle&range=7d", { headers: AUTH, now: dayStart + 24 * 3600 });
+    eq(hist7.json.bucket, 600, "history 7d bucket 10min");
+    const hist30 = await req(env, "/api/history?id=oracle&range=30d", { headers: AUTH, now: dayStart + 24 * 3600 });
+    eq(hist30.json.bucket, 3600, "history 30d bucket 1h");
+    const cmp = await req(env, "/api/compare?metric=ping1&range=24h", { headers: AUTH, now: dayStart + 24 * 3600 });
+    eq(cmp.json.servers.length, 2, "compare servers");
+    eq(cmp.json.ranking[0], "oracle", "compare ranking by Beijing evening peak (oracle 200 < dd 300)");
+    const oracleCmp = cmp.json.servers.find((s) => s.id === "oracle");
+    eq(oracleCmp.evening_avg, 200, "compare evening_avg");
+    eq(oracleCmp.color, "#3a7cc0", "compare fixed color by order");
+    const cmpLoss = await req(env, "/api/compare?metric=loss&range=24h", { headers: AUTH, now: dayStart + 24 * 3600 });
+    ok(cmpLoss.json.servers[0].series.length > 0, "compare loss series");
+    const cmpCpu = await req(env, "/api/compare?metric=cpu&range=24h", { headers: AUTH, now: dayStart + 24 * 3600 });
+    ok(cmpCpu.json.servers[0].peak !== null, "compare cpu peak");
+  }
+  // --- settings: alerts/appearance/password ---
+  {
+    const sentTo = [];
+    const fakeFetch = async (url, init) => { sentTo.push(String(url)); return new Response("ok"); };
+    await req(env, "/api/settings/alerts", { method: "POST", headers: AUTH, body: { enabled: true, offline_minutes: 5, traffic_thresholds: [80, 90], telegram: { bot_token: "tok", chat_id: "42" }, serverchan_sendkey: "sck", webhook_url: "https://hook.example/x" } });
+    const test = await req(env, "/api/settings/alerts/test", { method: "POST", headers: AUTH, body: {}, fetchFn: fakeFetch });
+    eq(test.json.channels.length, 3, "alert test all three channels");
+    eq(sentTo.length, 3, "alert test actually sent 3 requests");
+    const app = await req(env, "/api/settings/appearance", { method: "POST", headers: AUTH, body: { site_title: "我的服务器", bg_color: "#ddeeff" } });
+    eq(app.status, 200, "appearance save");
+    const badColor = await req(env, "/api/settings/appearance", { method: "POST", headers: AUTH, body: { bg_color: "red;evil" } });
+    eq(badColor.status, 400, "appearance bad color rejected");
+    const pwBad = await req(env, "/api/settings/password", { method: "POST", headers: AUTH, body: { current_password: "nope", new_password: "New!Pass1" } });
+    eq(pwBad.status, 401, "password change wrong current rejected");
+    const pw = await req(env, "/api/settings/password", { method: "POST", headers: AUTH, body: { username: "boss", current_password: SPECIAL_PWD, new_password: "New!Pass#1" } });
+    eq(pw.status, 200, "password change ok");
+    const relogin = await req(env, "/login", { method: "POST", body: { username: "boss", password: "New!Pass#1" } });
+    eq(relogin.status, 200, "login with new username/password");
+    AUTH = { Cookie: (relogin.headers.get("Set-Cookie") || "").split(";")[0] };
+  }
+  // --- cron alerts: offline/threshold/expiry/dedupe/prune ---
+  {
+    const sentTo = [];
+    const fakeFetch = async (url) => { sentTo.push(String(url)); return new Response("ok"); };
+    // oracle last report T0+240; run cron 10 min later => offline alert
+    const c1 = await runCron(env, T0 + 240 + 601, fakeFetch);
+    ok(c1.sent.some((m) => m.includes("离线告警")), "cron offline alert");
+    const c2 = await runCron(env, T0 + 240 + 1200, fakeFetch);
+    ok(!c2.sent.some((m) => m.includes("离线告警")), "cron offline dedupe");
+    // recovery: report again then cron
+    await req(env, "/api/report", { method: "POST", headers: { "X-Token": oracleToken }, now: T0 + 2000, body: agentPayload({ rx_total: 1040000000, tx_total: 2070000000 }) });
+    const c3 = await runCron(env, T0 + 2060, fakeFetch);
+    ok(c3.sent.some((m) => m.includes("已恢复")), "cron recovery alert");
+    // traffic threshold: set offset 85% (thresholds 80/90) but unthrottle cleared; alerts independent
+    await req(env, "/api/settings/servers/oracle", { method: "PUT", headers: AUTH, body: { used_offset_gb: 8500 } });
+    const c4 = await runCron(env, T0 + 2120, fakeFetch);
+    ok(c4.sent.some((m) => m.includes("流量告警")), "cron traffic threshold alert");
+    const c5 = await runCron(env, T0 + 2180, fakeFetch);
+    ok(!c5.sent.some((m) => m.includes("流量告警")), "cron traffic dedupe per period+threshold");
+    await req(env, "/api/settings/servers/oracle", { method: "PUT", headers: AUTH, body: { used_offset_gb: 0 } });
+    // expiry: dd expires in 3 days from T0 (Beijing 2026-12-18)
+    await req(env, "/api/settings/servers/dd", { method: "PUT", headers: AUTH, body: { expire_date: "2026-12-21" } });
+    const c6 = await runCron(env, T0 + 2240, fakeFetch);
+    ok(c6.sent.some((m) => m.includes("即将到期")), "cron expiry alert");
+    // prune: old history row removed
+    env.DB.db.prepare("INSERT OR IGNORE INTO history (server_id, ts) VALUES (?, ?)").run("oracle", T0 - 40 * 86400);
+    await runCron(env, T0 + 2300, fakeFetch);
+    const old = env.DB.db.prepare("SELECT COUNT(*) AS c FROM history WHERE ts < ?").get(T0 - 35 * 86400);
+    eq(old.c, 0, "cron prunes history >35d");
+  }
+  // --- export/import roundtrip + old config import (scrypt reset) ---
+  {
+    const exp = await req(env, "/api/settings/export?history=1", { headers: AUTH });
+    eq(exp.json.format, "vps-panel-cf", "export format");
+    eq(exp.json.servers.length, 2, "export servers");
+    ok(exp.json.history.length > 0, "export history when requested");
+    const env3 = makeEnv();
+    const { auth: auth3 } = await setupAdmin(env3, "temp!pass");
+    const imp = await req(env3, "/api/settings/import", { method: "POST", headers: auth3, body: exp.json });
+    eq(imp.json.servers, 2, "import roundtrip servers");
+    ok(imp.json.history > 0, "import roundtrip history");
+    eq(imp.json.must_reset_password, false, "pbkdf2 export imports without reset");
+    const login3 = await req(env3, "/login", { method: "POST", body: { username: "boss", password: "New!Pass#1" } });
+    eq(login3.status, 200, "imported password works");
+    // old panel config.json with scrypt hash
+    const env4 = makeEnv();
+    const { auth: auth4 } = await setupAdmin(env4, "temp!pass");
+    const oldCfg = {
+      dashboard_user: "admin", dashboard_password: "scrypt$c2FsdA==$aGFzaA==",
+      site_title: "Boss j的服务器", bg_color: "#eef1f4",
+      alerts: { enabled: true, telegram: { bot_token: "t", chat_id: "1" } },
+      servers: [{ id: "cc", name: "CC", token: "oldtoken123", quota_gb: 1000, reset_day: 28, net_mode: "both", period_tz: "local" }],
+    };
+    const imp4 = await req(env4, "/api/settings/import", { method: "POST", headers: auth4, body: { config: oldCfg, history: [{ server_id: "cc", ts: T0, cpu_pct: 5 }] } });
+    eq(imp4.json.must_reset_password, true, "old scrypt import forces password reset");
+    eq(imp4.json.servers, 1, "old config servers imported");
+    const login4 = await req(env4, "/login", { method: "POST", body: { username: "admin", password: "whatever" } });
+    eq(login4.status, 401, "login blocked until reset after scrypt import");
+    const reset = await req(env4, "/setup", { method: "POST", body: { username: "admin", password: "Fresh!Pass9", password2: "Fresh!Pass9" } });
+    eq(reset.status, 200, "setup resets password after scrypt import");
+    const login5 = await req(env4, "/login", { method: "POST", body: { username: "admin", password: "Fresh!Pass9" } });
+    eq(login5.status, 200, "login after reset");
+    // agent token from old config still reports (agent unchanged)
+    const rep = await req(env4, "/api/report", { method: "POST", headers: { "X-Token": "oldtoken123" }, body: agentPayload() });
+    eq(rep.status, 200, "old agent token still works after import");
+    // delete server
+    const del = await req(env4, "/api/settings/servers/cc", { method: "DELETE", headers: { Cookie: (reset.headers.get("Set-Cookie") || "").split(";")[0] } });
+    eq(del.status, 200, "delete server");
+  }
+  // --- worker default export shape ---
+  ok(typeof worker.fetch === "function" && typeof worker.scheduled === "function", "default export fetch+scheduled");
+
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+}
+main().catch((e) => { console.error(e); process.exit(1); });
