@@ -5,12 +5,17 @@
 //                     {status:"bound", server_id, token}
 // Report response keeps the exact shape agent.sh parses with sed:
 //   {"ok":true,"throttle":{"mode":...,"limit_mbps":...,"reset_day":...,
-//    "period":...,...},"update":{}}
+//    "period":...,...},"update":{"agent_sha":"...","agent_url":"/dl/agent.sh"}}
+// Agent self-update ported from old panel: update offered when the agent's
+// reported agent_sha differs from the embedded agent.sh (src/agent-sh.js);
+// agent downloads /dl/agent.sh with X-Agent-Token, verifies sha256 + bash
+// syntax itself, then replaces and restarts. Panel never sends commands.
 // Password storage: pbkdf2-sha256$<iterations>$<salt b64>$<hash b64>
 // (Workers WebCrypto has no scrypt; old scrypt hashes cannot be verified
 // here, importing one forces a password reset via /setup.)
 import { DASHBOARD_HTML, LOGIN_HTML } from "./ui.js";
 import { SETTINGS_HTML, SETUP_HTML } from "./settings-ui.js";
+import { AGENT_SH } from "./agent-sh.js";
 
 export const SERVER_COLORS = ["#3a7cc0", "#e67e22", "#1d9e5f", "#9b59b6", "#d94f4f", "#16a085", "#b8860b", "#5d6d7e"];
 export const HIST_RANGES = { "24h": [24 * 3600, 60], "7d": [7 * 24 * 3600, 600], "30d": [30 * 24 * 3600, 3600] };
@@ -184,6 +189,17 @@ async function sessionToken(settings, user, expiry) {
   return `${expiry}.${await hmacHex(secret, `${user}:${expiry}`)}`;
 }
 
+// ---------- embedded agent.sh (self-update) ----------
+let agentShaPromise = null;
+export function agentSha() {
+  if (!agentShaPromise) {
+    agentShaPromise = crypto.subtle.digest("SHA-256", enc.encode(AGENT_SH))
+      .then((d) => [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join(""));
+  }
+  return agentShaPromise;
+}
+export { AGENT_SH };
+
 // ---------- D1 access ----------
 async function getSettings(db) {
   const { results } = await db.prepare("SELECT k, v FROM settings").all();
@@ -220,37 +236,40 @@ function alertsOf(settings) {
 // ---------- notify ----------
 export async function notify(settings, text, fetchFn = fetch) {
   const alerts = alertsOf(settings);
-  const channels = [];
+  const channels = [], failed = [];
   const tg = alerts.telegram || {};
   if (tg.bot_token && tg.chat_id) {
-    channels.push("Telegram");
+    /* Telegram pushed on success below */
     try {
-      await fetchFn(`https://api.telegram.org/bot${tg.bot_token}/sendMessage`, {
+      const r = await fetchFn(`https://api.telegram.org/bot${tg.bot_token}/sendMessage`, {
         method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ chat_id: String(tg.chat_id), text }).toString(),
       });
-    } catch { /* channel failure must not break cron/report */ }
+      if (r && r.ok) channels.push("Telegram"); else failed.push("Telegram");
+    } catch { failed.push("Telegram"); }
   }
   if (alerts.serverchan_sendkey) {
-    channels.push("Server酱");
+    /* Server酱 pushed on success below */
     try {
       const [first, ...rest] = text.split("\n");
-      await fetchFn(`https://sctapi.ftqq.com/${alerts.serverchan_sendkey}.send`, {
+      const r = await fetchFn(`https://sctapi.ftqq.com/${alerts.serverchan_sendkey}.send`, {
         method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ title: first, desp: rest.join("\n") || first }).toString(),
       });
-    } catch { }
+      if (r && r.ok) channels.push("Server酱"); else failed.push("Server酱");
+    } catch { failed.push("Server酱"); }
   }
   if (alerts.webhook_url) {
-    channels.push("Webhook");
+    /* Webhook pushed on success below */
     try {
-      await fetchFn(alerts.webhook_url, {
+      const r = await fetchFn(alerts.webhook_url, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text }),
       });
-    } catch { }
+      if (r && r.ok) channels.push("Webhook"); else failed.push("Webhook");
+    } catch { failed.push("Webhook"); }
   }
-  return channels;
+  return { ok: channels, failed };
 }
 
 // ---------- HTTP helpers ----------
@@ -396,7 +415,7 @@ async function slaFor(db, nowSec) {
     return { pct: valid.length ? Math.round(valid.reduce((a, b) => a + b, 0) / valid.length * 10000) / 100 : 0, blocks };
   };
 }
-export function serverView(srv, st, monthly, sla, nowSec, idx) {
+export function serverView(srv, st, monthly, sla, nowSec, idx, latestSha = "") {
   const p = st?.payloadObj || {};
   const lastTs = num(st?.last_ts);
   const pkey = periodKey(srv, nowSec);
@@ -410,12 +429,12 @@ export function serverView(srv, st, monthly, sla, nowSec, idx) {
     online: !!(lastTs && nowSec - lastTs <= 150), last_ts: lastTs,
     cpu_model: p.cpu_model || "", os: p.os || srv.os || "",
     arch: cleanSysinfo(p.arch) || srv.arch || "", virt: cleanSysinfo(p.virt) || srv.virt || "",
-    cores: p.cores ?? 0, cpu_pct: p.cpu_pct ?? 0,
-    mem_used: p.mem_used ?? 0, mem_total: p.mem_total ?? 0,
-    disk_used: p.disk_used ?? 0, disk_total: p.disk_total ?? 0,
+    cores: num(p.cores), cpu_pct: num(p.cpu_pct),
+    mem_used: num(p.mem_used), mem_total: num(p.mem_total),
+    disk_used: num(p.disk_used), disk_total: num(p.disk_total),
     rx_speed: num(st?.rx_speed), tx_speed: num(st?.tx_speed),
-    load1: p.load1 ?? 0, tcp: p.tcp ?? 0, uptime_sec: p.uptime_sec ?? 0,
-    pings: p.pings || [], tcp_retrans: p.tcp_retrans ?? null,
+    load1: num(p.load1), tcp: num(p.tcp), uptime_sec: num(p.uptime_sec),
+    pings: Array.isArray(p.pings) ? p.pings.slice(0, 8).map((x) => ({ label: String(x?.label || "").slice(0, 24), ms: x?.ms === null || x?.ms === undefined ? null : num(x.ms), loss: x?.loss === null || x?.loss === undefined ? null : num(x.loss) })) : [], tcp_retrans: p.tcp_retrans === null || p.tcp_retrans === undefined ? null : num(p.tcp_retrans),
     spark: st?.sparkArr || [],
     monthly: {
       used, quota, pct: quota > 0 ? used / quota * 100 : 0, mode: srv.net_mode || "tx",
@@ -427,7 +446,7 @@ export function serverView(srv, st, monthly, sla, nowSec, idx) {
     alive_days: aliveDays(srv, nowSec),
     throttle: throttleInstruction(srv, nowSec, m.rx, m.tx),
     throttle_applied: p.throttle_state || "",
-    agent_sha: p.agent_sha || "", agent_latest_sha: "",
+    agent_sha: p.agent_sha || "", agent_latest_sha: latestSha,
   };
 }
 async function statePayload(db, nowSec) {
@@ -444,7 +463,8 @@ async function statePayload(db, nowSec) {
   const monthly = {};
   for (const r of monthlyRows) monthly[`${r.server_id}|${r.period}`] = { rx: r.rx_bytes, tx: r.tx_bytes };
   const sla = await slaFor(db, nowSec);
-  const views = servers.map((srv, i) => serverView(srv, states[srv.id], monthly, sla(srv.id, !!states[srv.id]?.last_ts), nowSec, i));
+  const latestSha = await agentSha();
+  const views = servers.map((srv, i) => serverView(srv, states[srv.id], monthly, sla(srv.id, !!states[srv.id]?.last_ts), nowSec, i, latestSha));
   const events = ((await db.prepare("SELECT ts, server_id, kind, text FROM events ORDER BY ts DESC, id DESC LIMIT 30").all()).results || []);
   const pairing = ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts").all()).results || []);
   return { servers: views, events, pairing };
@@ -647,7 +667,10 @@ export async function handleReport(db, settings, srv, payload, nowSec, fetchFn =
 
   const pkey = periodKey(srv, nowSec);
   const m = await db.prepare("SELECT rx_bytes, tx_bytes FROM monthly WHERE server_id = ? AND period = ?").bind(srv.id, pkey).first();
-  return { ok: true, throttle: throttleInstruction(srv, nowSec, num(m?.rx_bytes), num(m?.tx_bytes)), update: {} };
+  const latestSha = await agentSha();
+  const update = String(payload.agent_sha || "") === latestSha
+    ? {} : { agent_sha: latestSha, agent_url: "/dl/agent.sh" };
+  return { ok: true, throttle: throttleInstruction(srv, nowSec, num(m?.rx_bytes), num(m?.tx_bytes)), update };
 }
 
 // ---------- pairing ----------
@@ -691,7 +714,7 @@ function normalizeServerInput(body, existing = {}) {
     const cc = String(body.country || "").trim().toLowerCase();
     srv.country = /^[a-z]{2}$/.test(cc) ? cc : "";
   }
-  if (body.flag !== undefined) srv.flag = String(body.flag || "").slice(0, 16);
+  if (body.flag !== undefined) srv.flag = String(body.flag || "").replace(/[<>&"'`]/g, "").slice(0, 16);
   if (body.tags !== undefined) srv.tags = Array.isArray(body.tags) ? body.tags.map(String).slice(0, 10) : [];
   if (body.quota_gb !== undefined) srv.quota_gb = Math.max(0, num(body.quota_gb));
   if (body.net_mode !== undefined) srv.net_mode = ["tx", "rx", "both", "max"].includes(body.net_mode) ? body.net_mode : "tx";
@@ -699,17 +722,18 @@ function normalizeServerInput(body, existing = {}) {
   if (body.period_tz !== undefined) srv.period_tz = body.period_tz === "utc" ? "utc" : "local";
   if (body.expire_date !== undefined) {
     const exp = String(body.expire_date || "").trim();
-    srv.expire_date = /^\d{4}-\d{2}-\d{2}$/.test(exp) ? exp : "";
+    const dm = exp.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    srv.expire_date = dm && +dm[2] >= 1 && +dm[2] <= 12 && +dm[3] >= 1 && +dm[3] <= 31 ? exp : "";
   }
   if (body.show_alive !== undefined) srv.show_alive = !!body.show_alive;
   if (body.created_manual !== undefined) srv.created_manual = cleanCreated(body.created_manual) || "";
   if (body.throttle !== undefined) {
     const th = body.throttle || {};
-    srv.throttle = { enabled: !!th.enabled, pct: num(th.pct, 80), mbps: num(th.mbps, 5) };
+    srv.throttle = { enabled: !!th.enabled, pct: Math.min(100, Math.max(1, num(th.pct, 80) || 80)), mbps: Math.max(0, num(th.mbps, 5)) };
   }
   if (body.cutoff !== undefined) {
     const co = body.cutoff || {};
-    srv.cutoff = { enabled: !!co.enabled, pct: num(co.pct, 95) };
+    srv.cutoff = { enabled: !!co.enabled, pct: Math.min(100, Math.max(1, num(co.pct, 95) || 95)) };
   }
   if (body.used_offset_gb !== undefined && body.used_offset_gb !== null && body.used_offset_gb !== "") {
     srv.used_offset = Math.round(num(body.used_offset_gb) * 1000 ** 3);
@@ -739,18 +763,36 @@ async function createServer(db, body) {
   srv = normalizeServerInput(body, srv);
   srv.id = id;
   if (!srv.token) srv.token = randToken();
-  const sort = servers.length ? Math.max(...servers.map((_, i) => i)) + 1 : 0;
-  await saveServer(db, srv, sort);
+  const sortRow = await db.prepare("SELECT COALESCE(MAX(sort), -1) AS m FROM servers").first();
+  const sort = num(sortRow?.m, -1) + 1;
+  try {
+    // Insert-only (servers.id is PRIMARY KEY): a concurrent create of the
+    // same ID hits the unique constraint instead of overwriting the archive.
+    await db.prepare("INSERT INTO servers (id, sort, data) VALUES (?, ?, ?)")
+      .bind(srv.id, sort, JSON.stringify(srv)).run();
+  } catch (e) {
+    if (/unique|constraint|primary/i.test(String(e?.message || e))) {
+      return { error: `服务器 ID「${id}」已经存在，不能重复建档（原档案和 Token 不受影响）`, status: 409 };
+    }
+    throw e;
+  }
   return { server: srv };
 }
 
 // ---------- export / import ----------
-async function exportData(db, settings, includeHistory, nowSec) {
+// Export v2 includes everything needed for a faithful restore: servers,
+// settings, monthly, bindings, state, reports (SLA source), events and
+// sent_alerts (alert dedup), plus history on request. History/reports can
+// be paged with offset/limit so a >1MB backup never has to move in one
+// response; the settings UI loops the pages and assembles one file, and
+// splits a big import back into <1MB chunks.
+async function exportData(db, settings, opts, nowSec) {
+  const { includeHistory = false, offset = 0, limit = 0, aux = true } = opts || {};
   const servers = await getServers(db);
   const monthly = ((await db.prepare("SELECT server_id, period, rx_bytes, tx_bytes FROM monthly").all()).results || []);
   const bindings = ((await db.prepare("SELECT agent_id, server_id FROM bindings").all()).results || []);
   const out = {
-    format: "vps-panel-cf", version: 1, exported_at: new Date(nowSec * 1000).toISOString(),
+    format: "vps-panel-cf", version: 2, exported_at: new Date(nowSec * 1000).toISOString(),
     settings: {
       dashboard_user: settings.dashboard_user || "admin",
       dashboard_password: settings.dashboard_password || "",
@@ -759,69 +801,185 @@ async function exportData(db, settings, includeHistory, nowSec) {
     },
     servers, monthly, bindings,
   };
+  if (aux) {
+    out.state = ((await db.prepare("SELECT * FROM state").all()).results || []);
+    out.events = ((await db.prepare("SELECT id, ts, server_id, kind, text FROM events ORDER BY ts, id").all()).results || []);
+    out.sent_alerts = ((await db.prepare("SELECT key, ts FROM sent_alerts").all()).results || []);
+  }
+  const page = async (table, order) => {
+    const total = num((await db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).first())?.c);
+    const lim = limit > 0 ? limit : total;
+    const rows = ((await db.prepare(`SELECT * FROM ${table} ORDER BY ${order} LIMIT ? OFFSET ?`)
+      .bind(lim, offset).all()).results || []);
+    return { rows, total, next: offset + rows.length < total ? offset + rows.length : null };
+  };
   if (includeHistory) {
-    out.history = ((await db.prepare("SELECT * FROM history ORDER BY server_id, ts").all()).results || []);
+    const h = await page("history", "server_id, ts");
+    out.history = h.rows; out.history_total = h.total; out.history_offset = offset; out.history_next_offset = h.next;
+    const r = await page("reports", "server_id, ts");
+    out.reports = r.rows; out.reports_total = r.total; out.reports_offset = offset; out.reports_next_offset = r.next;
   }
   return out;
 }
-// Accepts: (a) vps-panel-cf export, (b) {config: <old config.json>, history?,
-// monthly?}, (c) raw old config.json object. History rows are appended
-// (INSERT OR IGNORE on server_id+ts) so the import script can chunk them.
+// Accepts: (a) vps-panel-cf export v1/v2, (b) {config: <old config.json>,
+// history?, monthly?}, (c) raw old config.json object, (d) chunk payloads
+// {chunk:true, history:[...]} / {chunk:true, reports:[...]} from the
+// settings UI or scripts/import-from-panel.mjs (append, INSERT OR IGNORE).
+// Everything is validated and normalized BEFORE any write, then applied in
+// one D1 batch (transaction: all-or-nothing).
 export async function importData(db, data, nowSec) {
-  const isCf = data && data.format === "vps-panel-cf";
-  const cfg = isCf ? null : (data?.config || data || {});
-  const serversIn = isCf ? (data.servers || []) : (cfg.servers || []);
+  const bad = (msg) => ({ error: msg, status: 400 });
+  if (!data || typeof data !== "object" || Array.isArray(data)) return bad("导入内容不是 JSON 对象");
+  const isCf = data.format === "vps-panel-cf";
+  const cfg = isCf ? null : (data.config || data || {});
+  const serversIn = isCf ? data.servers : cfg.servers;
+  const idOk = (v) => /^[A-Za-z0-9\-_]+$/.test(String(v || ""));
+  const arrOk = (v) => v === undefined || Array.isArray(v);
+  for (const k of ["monthly", "bindings", "history", "reports", "events", "sent_alerts", "state"]) {
+    if (!arrOk(data[k])) return bad(`导入字段 ${k} 格式不对（应为数组）`);
+  }
+  if (serversIn !== undefined && !Array.isArray(serversIn)) return bad("导入字段 servers 格式不对（应为数组）");
+
+  const stmts = [];
+  const prep = (sql, ...args) => stmts.push(db.prepare(sql).bind(...args));
   let mustReset = false;
+
+  // --- servers (validate all first; invalid IDs skipped for old-config
+  // compatibility, duplicate IDs inside one import rejected outright) ---
+  let serverCount = null;
   if (Array.isArray(serversIn) && serversIn.length) {
-    await db.prepare("DELETE FROM servers").run();
-    let sort = 0;
+    const seen = new Set();
+    const normalized = [];
     for (const raw of serversIn) {
-      if (!raw || !raw.id) continue;
-      const srv = { ...raw };
-      if (!srv.token) srv.token = randToken();
-      await saveServer(db, srv, sort++);
+      if (!raw || typeof raw !== "object" || !idOk(raw.id)) continue;
+      const id = String(raw.id);
+      if (seen.has(id)) return bad(`导入内容里服务器 ID「${id}」重复，已取消导入（原数据未动）`);
+      seen.add(id);
+      let srv = {
+        id, name: String(raw.name || id), token: String(raw.token || "") || randToken(),
+        flag: "", country: "", tags: [], quota_gb: 0, reset_day: 1, net_mode: "tx",
+        expire_date: "", last_ip: String(raw.last_ip || "").slice(0, 64),
+        period_tz: "local", show_alive: false, created_manual: "",
+        throttle: { enabled: false, pct: 80, mbps: 5 }, cutoff: { enabled: false, pct: 95 },
+      };
+      srv = normalizeServerInput(raw, srv);
+      srv.id = id;
+      if (raw.period_tz === undefined && isOracleServer(srv)) srv.period_tz = "utc";
+      if (raw.show_alive === undefined && isOracleServer(srv)) srv.show_alive = true;
+      if (raw.created !== undefined) srv.created = cleanCreated(raw.created, nowSec) || "";
+      if (raw.created_auto) srv.created_auto = cleanCreated(raw.created_auto, nowSec) || "";
+      if (raw.vnstat_rx !== undefined) srv.vnstat_rx = num(raw.vnstat_rx);
+      if (raw.vnstat_tx !== undefined) srv.vnstat_tx = num(raw.vnstat_tx);
+      if (raw.vnstat_period !== undefined) srv.vnstat_period = String(raw.vnstat_period || "");
+      if (raw.throttle_cleared_until !== undefined) srv.throttle_cleared_until = Math.trunc(num(raw.throttle_cleared_until));
+      normalized.push(srv);
     }
+    prep("DELETE FROM servers");
+    normalized.forEach((srv, i) => prep("INSERT INTO servers (id, sort, data) VALUES (?, ?, ?)", srv.id, i, JSON.stringify(srv)));
+    serverCount = normalized.length;
   }
+
+  // --- settings ---
   const settingsIn = isCf ? (data.settings || {}) : cfg;
-  if (settingsIn.dashboard_user) await setSetting(db, "dashboard_user", settingsIn.dashboard_user);
-  if (settingsIn.site_title !== undefined && settingsIn.site_title !== "") await setSetting(db, "site_title", settingsIn.site_title);
-  if (settingsIn.bg_color) await setSetting(db, "bg_color", settingsIn.bg_color);
-  if (settingsIn.alerts) await setSetting(db, "alerts", JSON.stringify(settingsIn.alerts));
-  const pwd = settingsIn.dashboard_password || "";
-  if (pwd) {
-    await setSetting(db, "dashboard_password", pwd);
-    if (String(pwd).startsWith("scrypt$")) {
-      // Workers cannot verify scrypt: force reset via /setup.
-      mustReset = true;
-      await setSetting(db, "must_reset_password", "1");
-    } else {
-      await setSetting(db, "must_reset_password", "0");
+  if (settingsIn && typeof settingsIn === "object") {
+    const setS = (k, v) => prep("INSERT INTO settings (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", k, String(v));
+    if (settingsIn.dashboard_user) setS("dashboard_user", settingsIn.dashboard_user);
+    if (settingsIn.site_title !== undefined && settingsIn.site_title !== "") setS("site_title", settingsIn.site_title);
+    if (settingsIn.bg_color) setS("bg_color", settingsIn.bg_color);
+    if (settingsIn.alerts) {
+      if (typeof settingsIn.alerts !== "object") return bad("导入字段 alerts 格式不对");
+      setS("alerts", JSON.stringify(settingsIn.alerts));
+    }
+    const pwd = settingsIn.dashboard_password || "";
+    if (pwd) {
+      setS("dashboard_password", pwd);
+      if (String(pwd).startsWith("scrypt$")) { mustReset = true; setS("must_reset_password", "1"); }
+      else setS("must_reset_password", "0");
     }
   }
+
+  // --- monthly / bindings ---
   let monthlyCount = 0;
   for (const m of data.monthly || []) {
-    await db.prepare("INSERT INTO monthly (server_id, period, rx_bytes, tx_bytes) VALUES (?, ?, ?, ?) ON CONFLICT(server_id, period) DO UPDATE SET rx_bytes = excluded.rx_bytes, tx_bytes = excluded.tx_bytes")
-      .bind(m.server_id, m.period, Math.trunc(num(m.rx_bytes)), Math.trunc(num(m.tx_bytes))).run();
+    if (!m || !idOk(m.server_id) || !/^\d{4}-\d{2}-\d{2}$/.test(String(m.period || ""))) return bad("导入字段 monthly 有一行格式不对，已取消导入（原数据未动）");
+    prep("INSERT INTO monthly (server_id, period, rx_bytes, tx_bytes) VALUES (?, ?, ?, ?) ON CONFLICT(server_id, period) DO UPDATE SET rx_bytes = excluded.rx_bytes, tx_bytes = excluded.tx_bytes",
+      String(m.server_id), String(m.period), Math.trunc(num(m.rx_bytes)), Math.trunc(num(m.tx_bytes)));
     monthlyCount++;
   }
   for (const b of data.bindings || []) {
-    await db.prepare("INSERT INTO bindings (agent_id, server_id) VALUES (?, ?) ON CONFLICT(agent_id) DO UPDATE SET server_id = excluded.server_id")
-      .bind(b.agent_id, b.server_id).run();
+    if (!b || !/^[A-Za-z0-9\-_]{8,64}$/.test(String(b.agent_id || "")) || !idOk(b.server_id)) return bad("导入字段 bindings 有一行格式不对，已取消导入（原数据未动）");
+    prep("INSERT INTO bindings (agent_id, server_id) VALUES (?, ?) ON CONFLICT(agent_id) DO UPDATE SET server_id = excluded.server_id",
+      String(b.agent_id), String(b.server_id));
   }
+
+  // --- aux tables (state / events / sent_alerts): a full (non-chunk) CF
+  // import replaces them exactly; chunk imports append idempotently. ---
+  const auxReplace = data.replace_aux === true || (isCf && data.chunk !== true);
+  if (Array.isArray(data.state)) {
+    if (auxReplace) prep("DELETE FROM state");
+    for (const r of data.state) {
+      if (!r || !idOk(r.server_id)) return bad("导入字段 state 有一行格式不对，已取消导入（原数据未动）");
+      prep("INSERT INTO state (server_id, last_ts, last_rx, last_tx, rx_speed, tx_speed, spark, payload, hist_min) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(server_id) DO UPDATE SET last_ts = excluded.last_ts, last_rx = excluded.last_rx, last_tx = excluded.last_tx, rx_speed = excluded.rx_speed, tx_speed = excluded.tx_speed, spark = excluded.spark, payload = excluded.payload, hist_min = excluded.hist_min",
+        String(r.server_id), Math.trunc(num(r.last_ts)), Math.trunc(num(r.last_rx)), Math.trunc(num(r.last_tx)),
+        num(r.rx_speed), num(r.tx_speed), String(r.spark || "[]"), String(r.payload || "{}"), Math.trunc(num(r.hist_min)));
+    }
+  }
+  let eventCount = 0;
+  if (Array.isArray(data.events)) {
+    if (auxReplace) prep("DELETE FROM events");
+    for (const e of data.events) {
+      if (!e || !Number.isFinite(Number(e.ts))) return bad("导入字段 events 有一行格式不对，已取消导入（原数据未动）");
+      if (e.id !== undefined && e.id !== null) {
+        prep("INSERT OR IGNORE INTO events (id, ts, server_id, kind, text) VALUES (?, ?, ?, ?, ?)",
+          Math.trunc(num(e.id)), Math.trunc(num(e.ts)), String(e.server_id || ""), String(e.kind || ""), String(e.text || ""));
+      } else {
+        prep("INSERT INTO events (ts, server_id, kind, text) VALUES (?, ?, ?, ?)",
+          Math.trunc(num(e.ts)), String(e.server_id || ""), String(e.kind || ""), String(e.text || ""));
+      }
+      eventCount++;
+    }
+  }
+  let alertCount = 0;
+  if (Array.isArray(data.sent_alerts)) {
+    if (auxReplace) prep("DELETE FROM sent_alerts");
+    for (const a of data.sent_alerts) {
+      if (!a || !String(a.key || "")) return bad("导入字段 sent_alerts 有一行格式不对，已取消导入（原数据未动）");
+      prep("INSERT INTO sent_alerts (key, ts) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET ts = excluded.ts",
+        String(a.key).slice(0, 200), Math.trunc(num(a.ts)));
+      alertCount++;
+    }
+  }
+
+  // --- history / reports (SLA source): append, ignore duplicates ---
   let historyCount = 0;
-  const hist = data.history || [];
-  if (Array.isArray(hist) && hist.length) {
-    const stmts = hist.filter((r) => r && r.server_id && r.ts).map((r) =>
-      db.prepare("INSERT OR IGNORE INTO history (server_id, ts, cpu_pct, mem_pct, disk_pct, rx_speed, tx_speed, ping1, ping2, ping3, loss1, loss2, loss3) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-        .bind(r.server_id, Math.trunc(num(r.ts)), numOrNull(r.cpu_pct), numOrNull(r.mem_pct), numOrNull(r.disk_pct),
-          numOrNull(r.rx_speed), numOrNull(r.tx_speed), numOrNull(r.ping1), numOrNull(r.ping2), numOrNull(r.ping3),
-          numOrNull(r.loss1), numOrNull(r.loss2), numOrNull(r.loss3)));
+  for (const r of data.history || []) {
+    if (!r || !idOk(r.server_id) || !Number.isFinite(Number(r.ts))) return bad("导入字段 history 有一行格式不对，已取消导入（原数据未动）");
+    prep("INSERT OR IGNORE INTO history (server_id, ts, cpu_pct, mem_pct, disk_pct, rx_speed, tx_speed, ping1, ping2, ping3, loss1, loss2, loss3) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      String(r.server_id), Math.trunc(num(r.ts)), numOrNull(r.cpu_pct), numOrNull(r.mem_pct), numOrNull(r.disk_pct),
+      numOrNull(r.rx_speed), numOrNull(r.tx_speed), numOrNull(r.ping1), numOrNull(r.ping2), numOrNull(r.ping3),
+      numOrNull(r.loss1), numOrNull(r.loss2), numOrNull(r.loss3));
+    historyCount++;
+  }
+  let reportCount = 0;
+  for (const r of data.reports || []) {
+    if (!r || !idOk(r.server_id) || !Number.isFinite(Number(r.ts))) return bad("导入字段 reports 有一行格式不对，已取消导入（原数据未动）");
+    prep("INSERT OR IGNORE INTO reports (server_id, ts, rx_total, tx_total) VALUES (?, ?, ?, ?)",
+      String(r.server_id), Math.trunc(num(r.ts)), Math.trunc(num(r.rx_total)), Math.trunc(num(r.tx_total)));
+    reportCount++;
+  }
+
+  // One batch = one D1 transaction. Nothing above has written yet, so a
+  // validation failure or a mid-batch error leaves the old data untouched.
+  if (stmts.length) {
     if (db.batch) await db.batch(stmts);
-    else for (const s of stmts) await s.run();
-    historyCount = stmts.length;
+    else for (const st of stmts) await st.run();
   }
   const servers = await getServers(db);
-  return { ok: true, servers: servers.length, monthly: monthlyCount, history: historyCount, must_reset_password: mustReset };
+  return {
+    ok: true, servers: serverCount === null ? servers.length : serverCount,
+    monthly: monthlyCount, history: historyCount, reports: reportCount,
+    events: eventCount, sent_alerts: alertCount, must_reset_password: mustReset,
+  };
 }
 
 // ---------- cron: alerts + prune ----------
@@ -833,7 +991,8 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
   async function alertOnce(key, serverId, kind, msg) {
     const row = await db.prepare("SELECT 1 AS x FROM sent_alerts WHERE key = ?").bind(key).first();
     if (row) return false;
-    await notify(settings, msg, fetchFn);
+    const res = await notify(settings, msg, fetchFn);
+    if (res.failed.length && !res.ok.length) return false; // retry next cron
     await db.prepare("INSERT OR IGNORE INTO sent_alerts (key, ts) VALUES (?, ?)").bind(key, nowSec).run();
     await addEvent(db, serverId, kind, msg, nowSec);
     sent.push(msg);
@@ -892,10 +1051,10 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
         } else {
           for (const th of [7, 3, 1, 0]) {
             if (daysLeft <= th) {
-              await alertOnce(`expiry:${srv.id}:${exp}:${th}`, srv.id, "expiry",
+              const sentNow = await alertOnce(`expiry:${srv.id}:${exp}:${th}`, srv.id, "expiry",
                 daysLeft === 0 ? `⏰ 今天到期：${name} 今天（${exp}）到期，请尽快续费`
                   : `⏰ 即将到期：${name} 将于 ${exp} 到期，只剩 ${daysLeft} 天`);
-              break;
+              if (sentNow) break;
             }
           }
         }
@@ -932,6 +1091,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     return html(pageWithTitle(LOGIN_HTML, settings, { __LOGIN_ERROR__: "" }));
   }
   if (path === "/login" && method === "POST") {
+    if (!sameOrigin(req)) return json({ error: "跨站请求已拒绝" }, 403);
     const { text, error } = await readBody(req);
     if (error) return new Response("too large", { status: error });
     let user = "", pwd = "";
@@ -998,10 +1158,19 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     return new Response(null, { status: 302, headers: { Location: "/", "Set-Cookie": cookie } });
   }
   if (path === "/logout" && method === "POST") {
+    if (!sameOrigin(req)) return json({ error: "跨站请求已拒绝" }, 403);
     return json({ ok: true }, 200, { "Set-Cookie": "vps_session=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax" });
   }
 
   // Agent endpoints (token / pairing, no login session).
+  if (path === "/dl/agent.sh" && method === "GET") {
+    // Agent self-update download: agent token only (same as old panel).
+    const token = req.headers.get("X-Agent-Token") || req.headers.get("X-Token") || "";
+    const servers = await getServers(db);
+    const ok = token && servers.some((sv) => timingSafeEqual(String(sv.token || ""), token));
+    if (!ok) return new Response("forbidden", { status: 403 });
+    return new Response(AGENT_SH, { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+  }
   if (path === "/api/pair" && method === "POST") return handlePair(req, db, nowSec);
   if (path === "/api/report" && method === "POST") {
     const token = req.headers.get("X-Token") || req.headers.get("X-Agent-Token") || "";
@@ -1116,6 +1285,8 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
       await db.prepare("DELETE FROM history WHERE server_id = ?").bind(id).run();
       await db.prepare("DELETE FROM reports WHERE server_id = ?").bind(id).run();
       await db.prepare("DELETE FROM bindings WHERE server_id = ?").bind(id).run();
+      await db.prepare("DELETE FROM sent_alerts WHERE key LIKE ?").bind(`%:${id}:%`).run();
+      await db.prepare("DELETE FROM sent_alerts WHERE key = ?").bind(`offline:${id}`).run();
       return json({ ok: true });
     }
     const { data, error } = await readJson(req);
@@ -1143,8 +1314,10 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     return json({ ok: true, alerts });
   }
   if (path === "/api/settings/alerts/test" && method === "POST") {
-    const channels = await notify(settings, "✅ vps-panel-cf 测试推送：告警通道配置成功", fetchFn);
-    return json({ ok: true, channels });
+    const res = await notify(settings, "✅ vps-panel-cf 测试推送：告警通道配置成功", fetchFn);
+    if (!res.ok.length && !res.failed.length) return json({ ok: false, error: "还没配置任何推送通道", channels: [], failed: [] });
+    return json({ ok: res.failed.length === 0, channels: res.ok, failed: res.failed,
+      ...(res.failed.length ? { error: `这些通道发送失败：${res.failed.join("、")}，检查 Token/地址` } : {}) });
   }
   if (path === "/api/settings/appearance" && method === "POST") {
     const { data, error } = await readJson(req);
@@ -1170,12 +1343,19 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     return json({ ok: true });
   }
   if (path === "/api/settings/export" && method === "GET") {
-    return json(await exportData(db, settings, url.searchParams.get("history") === "1", nowSec));
+    const q = url.searchParams;
+    return json(await exportData(db, settings, {
+      includeHistory: q.get("history") === "1",
+      offset: Math.max(0, Math.trunc(num(q.get("offset")))),
+      limit: Math.max(0, Math.min(5000, Math.trunc(num(q.get("limit"))))),
+      aux: q.get("aux") !== "0",
+    }, nowSec));
   }
   if (path === "/api/settings/import" && method === "POST") {
     const { data, error } = await readJson(req);
-    if (error) return json({ error: error === 413 ? "导入内容超过 1MB，请用 scripts/import-from-panel.mjs 分批导入历史" : "请求格式不对" }, error);
-    return json(await importData(db, data, nowSec));
+    if (error) return json({ error: error === 413 ? "单次导入超过 1MB：设置页会自动分批，脚本导入请分批" : "请求格式不对" }, error);
+    const r = await importData(db, data, nowSec);
+    return r.error ? json({ error: r.error }, r.status || 400) : json(r);
   }
   return new Response("not found", { status: 404 });
 }

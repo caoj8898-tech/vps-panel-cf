@@ -1,7 +1,9 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, hashPassword, verifyPassword } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, hashPassword, verifyPassword, agentSha, AGENT_SH } from "../src/worker.js";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 
 let pass = 0, fail = 0;
 function ok(cond, name, extra = "") {
@@ -332,6 +334,172 @@ async function main() {
     // delete server
     const del = await req(env4, "/api/settings/servers/cc", { method: "DELETE", headers: { Cookie: (reset.headers.get("Set-Cookie") || "").split(";")[0] } });
     eq(del.status, 200, "delete server");
+  }
+  // --- audit fixes: XSS numeric sanitize + import validation ---
+  {
+    const env5 = makeEnv();
+    const { auth: auth5 } = await setupAdmin(env5, "Audit!Pass1");
+    const bad = { format: "vps-panel-cf", servers: [
+      { id: "bad id<script>", name: "X", token: "t1" },
+      { id: "good1", name: "G", token: "tok-good", flag: "<svg onload=1>", net_mode: "evil", quota_gb: "9" },
+    ], settings: {} };
+    const imp5 = await req(env5, "/api/settings/import", { method: "POST", headers: auth5, body: bad });
+    eq(imp5.json.servers, 1, "import skips invalid server id");
+    const rep5 = await req(env5, "/api/report", { method: "POST", headers: { "X-Token": "tok-good" }, body: { ...agentPayload(), cores: "<svg onload=1>", tcp: "<b>9</b>" } });
+    eq(rep5.status, 200, "report with evil cores accepted");
+    const st5 = await req(env5, "/api/state", { headers: auth5 });
+    const g = (st5.json.servers || []).find((s) => s.id === "good1") || {};
+    eq(typeof g.cores, "number", "cores numeric in state (no XSS passthrough)");
+    eq(typeof g.tcp, "number", "tcp numeric in state");
+    ok(!String(g.flag || "").includes("<"), "imported flag stripped of html");
+    eq(g.monthly?.mode, "tx", "imported net_mode whitelist");
+  }
+  // --- audit fixes: expiry thresholds + notify failure ---
+  {
+    const env6 = makeEnv();
+    const { auth: auth6 } = await setupAdmin(env6, "Audit!Pass2");
+    await req(env6, "/api/settings/servers", { method: "POST", headers: auth6, body: { id: "exp1", name: "Exp", expire_date: "2026-12-25" } });
+    await req(env6, "/api/settings/alerts", { method: "POST", headers: auth6, body: { enabled: true, webhook_url: "https://hook.example/x" } });
+    const okFetch = async () => new Response("ok");
+    const d7 = await runCron(env6, T0, okFetch); // 7 days left
+    ok(d7.sent.some((m) => m.includes("只剩 7 天")), "expiry 7d alert");
+    const d3 = await runCron(env6, T0 + 4 * 86400, okFetch); // 3 days left
+    ok(d3.sent.some((m) => m.includes("只剩 3 天")), "expiry 3d alert after 7d (not swallowed)");
+    const d0 = await runCron(env6, T0 + 7 * 86400, okFetch);
+    ok(d0.sent.some((m) => m.includes("今天")), "expiry 0d alert");
+    // notify failure: test endpoint reports failure, cron alert not marked sent
+    const failFetch = async () => new Response("no", { status: 500 });
+    const tf = await req(env6, "/api/settings/alerts/test", { method: "POST", headers: auth6, body: {}, fetchFn: failFetch });
+    eq(tf.json.ok, false, "alert test failure reported honestly");
+    eq(tf.json.failed.length, 1, "alert test failed channel named");
+    await req(env6, "/api/settings/servers", { method: "POST", headers: auth6, body: { id: "exp2", name: "Exp2", expire_date: "2026-12-25" } });
+    const f1 = await runCron(env6, T0, failFetch);
+    ok(!f1.sent.some((m) => m.includes("Exp2")), "failed alert not counted sent");
+    const f2 = await runCron(env6, T0 + 300, okFetch);
+    ok(f2.sent.some((m) => m.includes("Exp2")), "failed alert retried next cron");
+  }
+
+  // --- gap fixes: agent self-update / cron 2min / race / atomic import /
+  //     export completeness (SLA+events+dedup) / paging / switch drag ---
+  {
+    const toml = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
+    ok(toml.includes('crons = ["*/2 * * * *"]'), "cron every 2 minutes (offline alert latency)");
+    const env7 = makeEnv();
+    const { auth: auth7 } = await setupAdmin(env7, "Gap!Pass1");
+    const c = await req(env7, "/api/settings/servers", { method: "POST", headers: auth7, body: { id: "s1", name: "S1" } });
+    const tok = c.json.server.token;
+    // old agent (different sha) is offered the update, exact old-panel shape
+    const repOld = await req(env7, "/api/report", { method: "POST", headers: { "X-Token": tok }, body: agentPayload({ agent_sha: "0".repeat(64) }) });
+    eq(repOld.json.update.agent_url, "/dl/agent.sh", "update offered with /dl/agent.sh url");
+    eq(repOld.json.update.agent_sha, await agentSha(), "update sha is embedded agent sha");
+    // download requires agent token; content sha matches the offered sha
+    const dlNo = await req(env7, "/dl/agent.sh");
+    eq(dlNo.status, 403, "agent download without token rejected");
+    const dlBad = await req(env7, "/dl/agent.sh", { headers: { "X-Agent-Token": "wrong" } });
+    eq(dlBad.status, 403, "agent download wrong token rejected");
+    const dl = await req(env7, "/dl/agent.sh", { headers: { "X-Agent-Token": tok } });
+    eq(dl.status, 200, "agent download with token ok");
+    eq(createHash("sha256").update(dl.text).digest("hex"), repOld.json.update.agent_sha, "downloaded agent.sh sha256 matches offered sha");
+    eq(dl.text, AGENT_SH, "downloaded content is embedded agent.sh");
+    ok(dl.text.includes("check_update"), "embedded agent has self-update logic");
+    // current agent: no update offered
+    const repCur = await req(env7, "/api/report", { method: "POST", headers: { "X-Token": tok }, now: T0 + 60, body: agentPayload({ agent_sha: await agentSha(), rx_total: 1001000000, tx_total: 2001000000 }) });
+    eq(Object.keys(repCur.json.update).length, 0, "no update offered when agent current");
+    const st7 = await req(env7, "/api/state", { headers: auth7, now: T0 + 60 });
+    eq(st7.json.servers[0].agent_latest_sha, await agentSha(), "state exposes agent_latest_sha");
+    ok(st7.json.servers[0].sla_pct > 0, "SLA pct computed from reports");
+    // switch drag + narrow header CSS present in pages
+    const sp7 = await req(env7, "/settings", { headers: auth7 });
+    ok(sp7.text.includes("setPointerCapture") && sp7.text.includes("pointerdown"), "settings switch knob draggable");
+    const home7 = await req(env7, "/", { headers: auth7 });
+    ok(home7.text.includes("h1::after"), "narrow-screen header wrap CSS");
+
+    // cron at 2-minute cadence: offline once, dedupe, recovery once
+    await req(env7, "/api/settings/alerts", { method: "POST", headers: auth7, body: { enabled: true, offline_minutes: 5, webhook_url: "https://hook.example/x" } });
+    const sent7 = [];
+    const ff7 = async (u, init) => { sent7.push(JSON.parse(init.body).text); return new Response("ok"); };
+    await runCron(env7, T0 + 60 + 301, ff7);            // first 2-min tick past threshold
+    await runCron(env7, T0 + 60 + 301 + 120, ff7);      // next tick: dedupe
+    await runCron(env7, T0 + 60 + 301 + 240, ff7);
+    eq(sent7.filter((m) => m.includes("离线告警")).length, 1, "offline alert once at 2min cadence");
+    await req(env7, "/api/report", { method: "POST", headers: { "X-Token": tok }, now: T0 + 900, body: agentPayload({ rx_total: 1002000000, tx_total: 2002000000 }) });
+    await runCron(env7, T0 + 960, ff7);
+    await runCron(env7, T0 + 1080, ff7);
+    eq(sent7.filter((m) => m.includes("已恢复")).length, 1, "recovery alert once at 2min cadence");
+
+    // a dedup row that persists (traffic threshold style key)
+    env7.DB.db.prepare("INSERT OR IGNORE INTO sent_alerts (key, ts) VALUES (?, ?)").run("traffic:s1:2026-12-01:80", T0);
+    // export completeness: SLA reports + events + alert dedup + state
+    const exp7 = await req(env7, "/api/settings/export?history=1", { headers: auth7, now: T0 + 1080 });
+    eq(exp7.json.version, 2, "export v2");
+    ok(exp7.json.reports.length >= 3, "export includes SLA reports");
+    ok(exp7.json.events.length > 0, "export includes events");
+    ok(exp7.json.sent_alerts.length > 0, "export includes alert dedup state");
+    ok(exp7.json.state.length === 1, "export includes server state");
+    const env8 = makeEnv();
+    const { auth: auth8 } = await setupAdmin(env8, "temp!pass");
+    const imp8 = await req(env8, "/api/settings/import", { method: "POST", headers: auth8, body: exp7.json, now: T0 + 1080 });
+    eq(imp8.json.ok, true, "full export imports");
+    ok(imp8.json.reports >= 3 && imp8.json.events > 0 && imp8.json.sent_alerts > 0, "import restores reports/events/dedup counts");
+    const login8 = await req(env8, "/login", { method: "POST", body: { username: "admin", password: "Gap!Pass1" } });
+    const auth8b = { Cookie: (login8.headers.get("Set-Cookie") || "").split(";")[0] };
+    const st8 = await req(env8, "/api/state", { headers: auth8b, now: T0 + 1080 });
+    ok(st8.json.servers[0].sla_pct > 0, "SLA survives export/import (not zeroed)");
+    ok(st8.json.events.length > 0, "events survive export/import");
+    // dedup restored: go offline again past threshold, but first re-arm by
+    // checking the restored sent_alerts row exists for a traffic/expiry key
+    const dedupRows = env8.DB.db.prepare("SELECT COUNT(*) AS c FROM sent_alerts").get();
+    ok(dedupRows.c > 0, "alert dedup rows restored");
+
+    // export paging + chunk import
+    for (let i = 0; i < 5; i++) {
+      env7.DB.db.prepare("INSERT OR IGNORE INTO history (server_id, ts, cpu_pct) VALUES (?, ?, ?)").run("s1", T0 - 10000 + i * 60, i);
+    }
+    const page1 = await req(env7, "/api/settings/export?history=1&limit=2&offset=0", { headers: auth7 });
+    eq(page1.json.history.length, 2, "export page 1 limited");
+    ok(page1.json.history_next_offset === 2 && page1.json.history_total >= 5, "export paging next_offset/total");
+    const page2 = await req(env7, "/api/settings/export?history=1&limit=2&offset=2&aux=0", { headers: auth7 });
+    eq(page2.json.history.length, 2, "export page 2");
+    ok(page2.json.events === undefined, "export aux=0 skips aux on later pages");
+    const env9 = makeEnv();
+    const { auth: auth9 } = await setupAdmin(env9, "temp!pass");
+    const chunkImp = await req(env9, "/api/settings/import", { method: "POST", headers: auth9, body: { chunk: true, history: page1.json.history, reports: page1.json.reports } });
+    eq(chunkImp.json.history, 2, "chunk import history appends");
+    const chunkImp2 = await req(env9, "/api/settings/import", { method: "POST", headers: auth9, body: { chunk: true, history: page1.json.history } });
+    eq(chunkImp2.json.history, 2, "chunk re-import idempotent (ignore dup)");
+    const histRows9 = env9.DB.db.prepare("SELECT COUNT(*) AS c FROM history").get();
+    eq(histRows9.c, 2, "chunk re-import does not duplicate rows");
+
+    // atomic import: invalid row anywhere -> nothing written
+    const before = await req(env7, "/api/settings", { headers: auth7 });
+    const badImp = await req(env7, "/api/settings/import", { method: "POST", headers: auth7, body: {
+      format: "vps-panel-cf", settings: {},
+      servers: [{ id: "new1", name: "New", token: "tok-new" }],
+      monthly: [{ server_id: "new1", period: "not-a-date", rx_bytes: 1, tx_bytes: 2 }],
+    } });
+    eq(badImp.status, 400, "invalid import rejected");
+    const after = await req(env7, "/api/settings", { headers: auth7 });
+    eq(after.json.servers.map((x) => x.id).join(","), before.json.servers.map((x) => x.id).join(","), "failed import leaves servers untouched");
+    const dupImp = await req(env7, "/api/settings/import", { method: "POST", headers: auth7, body: {
+      format: "vps-panel-cf", settings: {},
+      servers: [{ id: "x1", name: "A", token: "t1" }, { id: "x1", name: "B", token: "t2" }],
+    } });
+    eq(dupImp.status, 400, "duplicate IDs inside import rejected");
+    const after2 = await req(env7, "/api/settings", { headers: auth7 });
+    eq(after2.json.servers.length, before.json.servers.length, "duplicate-ID import leaves data untouched");
+
+    // duplicate-ID race: concurrent creates, exactly one wins, token intact
+    const env10 = makeEnv();
+    const { auth: auth10 } = await setupAdmin(env10, "Race!Pass1");
+    const [rA, rB] = await Promise.all([
+      req(env10, "/api/settings/servers", { method: "POST", headers: auth10, body: { id: "race", name: "A" } }),
+      req(env10, "/api/settings/servers", { method: "POST", headers: auth10, body: { id: "race", name: "B" } }),
+    ]);
+    eq([rA.status, rB.status].sort().join(","), "200,409", "concurrent duplicate create: one wins one 409");
+    const raceList = await req(env10, "/api/settings", { headers: auth10 });
+    eq(raceList.json.servers.filter((x) => x.id === "race").length, 1, "race leaves exactly one archive");
+    const winner = (rA.status === 200 ? rA : rB).json.server;
+    eq(raceList.json.servers[0].token, winner.token, "race winner token not overwritten");
   }
   // --- worker default export shape ---
   ok(typeof worker.fetch === "function" && typeof worker.scheduled === "function", "default export fetch+scheduled");

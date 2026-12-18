@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS reports (
   tx_total INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_reports ON reports (server_id, ts);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reports_unique ON reports (server_id, ts);
 CREATE TABLE IF NOT EXISTS pairing (
   agent_id TEXT PRIMARY KEY,
   hostname TEXT,

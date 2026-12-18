@@ -1,5 +1,5 @@
 // Settings page: replaces the old setup.sh menu. Apple classic switches
-// (pill track, draggable-looking knob, green #30d158 when on).
+// (pill track, draggable knob with pointer capture, green #30d158 when on).
 export const SETTINGS_HTML = `<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -15,7 +15,8 @@ button{border:0;border-radius:9px;background:#2563eb;color:#fff;font-size:14px;p
 button.ghost{background:#fff;color:#2563eb;border:1px solid #c9d8e6}button.danger{background:#dc2626}
 a{color:#2563eb;text-decoration:none}.row{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:8px 0;border-top:1px dashed #edf1f4}
 .msg{font-size:13px;color:#1d9e5f;min-height:18px}.err{color:#d33}
-.switch{position:relative;width:51px;height:31px;flex:none;cursor:pointer}
+.swstate{color:#8a97a5;font-size:13px;margin-left:auto}.swrow .switch{margin-left:8px}.switch{position:relative;width:51px;height:31px;flex:none;cursor:pointer;touch-action:none;-webkit-tap-highlight-color:transparent}
+.switch.dragging .knob,.switch.dragging .track{transition:none}
 .switch input{opacity:0;width:0;height:0;position:absolute}
 .switch .track{position:absolute;inset:0;background:#e9e9ea;border-radius:999px;transition:.2s}
 .switch .knob{position:absolute;top:2px;left:2px;width:27px;height:27px;background:#fff;border-radius:50%;box-shadow:0 2px 6px rgba(0,0,0,.25);transition:.2s}
@@ -47,7 +48,7 @@ small{color:#8a97a5}code{word-break:break-all}
 <small>排序：在首页点「排序」拖动卡片即可，松手自动保存。</small></div>
 
 <div class="card"><h2>告警推送</h2>
-<div class="swrow"><span>开启告警</span><label class="switch"><input type="checkbox" id="a_enabled"><span class="track"></span><span class="knob"></span></label></div>
+<div class="swrow"><span>开启告警</span><span class="swstate" id="st_a_enabled">开启</span><label class="switch"><input type="checkbox" id="a_enabled" checked onchange="document.getElementById('st_a_enabled').textContent=this.checked?'开启':'关闭'"><span class="track"></span><span class="knob"></span></label></div>
 <div class="grid">
 <div><label>离线判定（分钟没上报）</label><input id="a_offline" type="number" min="1" value="5"></div>
 <div><label>流量阈值 %（逗号分隔）</label><input id="a_thresholds" value="80,90,100"></div>
@@ -73,7 +74,7 @@ small{color:#8a97a5}code{word-break:break-all}
 <label>导入（粘贴备份 JSON，或旧面板 config.json 内容；导入会覆盖服务器与设置）</label>
 <textarea id="import_text" rows="6" placeholder="粘贴 JSON"></textarea>
 <button onclick="importBackup()">导入</button>
-<small>备份里含服务器 Token 和推送密钥，别发给别人。</small></div>
+<small>备份含服务器、历史、SLA、事件和告警状态；再大也会自动分页导出、分批导入。备份里含服务器 Token 和推送密钥，别发给别人。</small></div>
 </div>
 <script>
 var DATA=null;
@@ -81,14 +82,14 @@ function msg(t,err){var m=document.getElementById("msg");m.textContent=t;m.class
 function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}
 async function api(path,opt){var r=await fetch(path,opt||{});var d=await r.json().catch(function(){return{};});if(!r.ok)throw new Error(d.error||("请求失败 "+r.status));return d;}
 function post(path,body){return api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});}
-function sw(id,on){return '<label class="switch"><input type="checkbox" id="'+id+'"'+(on?" checked":"")+'><span class="track"></span><span class="knob"></span></label>';}
+function sw(id,on){return '<span class="swstate" id="st_'+id+'">'+(on?"开启":"关闭")+'</span><label class="switch"><input type="checkbox" id="'+id+'"'+(on?" checked":"")+' onchange="document.getElementById(\'st_'+id+'\').textContent=this.checked?\'开启\':\'关闭\'"><span class="track"></span><span class="knob"></span></label>';}
 async function load(){
  DATA=await api("/api/settings");
  document.getElementById("s_title").value=DATA.site_title||"";
  document.getElementById("s_bg").value=/^#[0-9a-fA-F]{6}$/.test(DATA.bg_color||"")?DATA.bg_color:"#eef1f4";
  document.getElementById("p_user").value=DATA.dashboard_user||"admin";
  var a=DATA.alerts||{};
- document.getElementById("a_enabled").checked=a.enabled!==false;
+ document.getElementById("a_enabled").checked=a.enabled!==false;document.getElementById("st_a_enabled").textContent=a.enabled!==false?"开启":"关闭";
  document.getElementById("a_offline").value=a.offline_minutes||5;
  document.getElementById("a_thresholds").value=(a.traffic_thresholds||[80,90,100]).join(",");
  document.getElementById("a_tg_token").value=(a.telegram||{}).bot_token||"";
@@ -146,8 +147,84 @@ async function saveAlerts(){try{await post("/api/settings/alerts",{enabled:c("a_
 async function testAlerts(){try{var d=await post("/api/settings/alerts/test",{});msg("测试推送已发送："+(d.channels.join("、")||"没有配置任何通道"));}catch(e){msg(e.message,1);}}
 async function saveAppearance(){try{await post("/api/settings/appearance",{site_title:v("s_title"),bg_color:v("s_bg")});msg("外观已保存，刷新首页看效果");}catch(e){msg(e.message,1);}}
 async function savePassword(){try{await post("/api/settings/password",{username:v("p_user"),current_password:v("p_cur"),new_password:v("p_new")});msg("登录账号已修改，下次登录用新密码");}catch(e){msg(e.message,1);}}
-async function exportBackup(){var d=await api("/api/settings/export");var blob=new Blob([JSON.stringify(d,null,2)],{type:"application/json"});var a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="vps-panel-cf-backup.json";a.click();}
-async function importBackup(){try{var data=JSON.parse(v("import_text"));var d=await post("/api/settings/import",data);msg("导入完成：服务器 "+d.servers+" 台"+(d.must_reset_password?"；旧密码无法迁移，请用 /setup 重设密码":""));load();}catch(e){msg(e.message,1);}}
+async function exportBackup(){
+ try{
+  msg("正在导出…");
+  var offset=0,out=null,hist=[],reps=[];
+  while(true){
+   var d=await api("/api/settings/export?history=1&limit=2000&offset="+offset+(offset?"&aux=0":""));
+   if(!out)out=d;
+   hist=hist.concat(d.history||[]);reps=reps.concat(d.reports||[]);
+   var next=Math.max(d.history_next_offset==null?-1:d.history_next_offset,d.reports_next_offset==null?-1:d.reports_next_offset);
+   if(next<0)break;
+   offset=next;msg("正在导出…历史 "+hist.length+"/"+(d.history_total||0)+" 行");
+  }
+  out.history=hist;out.reports=reps;
+  delete out.history_total;delete out.history_offset;delete out.history_next_offset;
+  delete out.reports_total;delete out.reports_offset;delete out.reports_next_offset;
+  var blob=new Blob([JSON.stringify(out,null,2)],{type:"application/json"});
+  var a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="vps-panel-cf-backup.json";a.click();
+  msg("导出完成：历史 "+hist.length+" 行，SLA 记录 "+reps.length+" 行");
+ }catch(e){msg(e.message,1);}
+}
+async function importBackup(){
+ try{
+  var data=JSON.parse(v("import_text"));
+  var size=new Blob([JSON.stringify(data)]).size;
+  var d;
+  if(size<=900000){
+   d=await post("/api/settings/import",data);
+  }else{
+   // Big backup: base first (servers/settings/events/alert-dedup), then
+   // history and SLA reports in <1MB chunks. Each chunk is one transaction.
+   var hist=data.history||[],reps=data.reports||[];
+   var base=Object.assign({},data,{history:undefined,reports:undefined,replace_aux:true});
+   msg("备份较大，正在分批导入…");
+   d=await post("/api/settings/import",base);
+   var i;
+   for(i=0;i<hist.length;i+=500){await post("/api/settings/import",{chunk:true,history:hist.slice(i,i+500)});msg("正在导入历史 "+Math.min(i+500,hist.length)+"/"+hist.length+" 行");}
+   for(i=0;i<reps.length;i+=500){await post("/api/settings/import",{chunk:true,reports:reps.slice(i,i+500)});msg("正在导入 SLA 记录 "+Math.min(i+500,reps.length)+"/"+reps.length+" 行");}
+  }
+  msg("导入完成：服务器 "+d.servers+" 台"+(d.must_reset_password?"；旧密码无法迁移，请用 /setup 重设密码":""));
+  load();
+ }catch(e){msg(e.message,1);}
+}
+// Apple-style switch: drag the knob (pointer capture, follows finger),
+// release past halfway settles on/off; a plain tap toggles. The 开启/关闭
+// text syncs through the checkbox change event.
+document.addEventListener("pointerdown",function(ev){
+ var sw=ev.target.closest?ev.target.closest(".switch"):null;
+ if(!sw)return;
+ var input=sw.querySelector("input[type=checkbox]"),knob=sw.querySelector(".knob"),track=sw.querySelector(".track");
+ if(!input||!knob)return;
+ ev.preventDefault();
+ var startX=ev.clientX,startOn=input.checked,moved=false,pos=startOn?20:0;
+ sw.classList.add("dragging");
+ try{sw.setPointerCapture(ev.pointerId);}catch(e){}
+ function onMove(e2){
+  var dx=e2.clientX-startX;
+  if(Math.abs(dx)>3)moved=true;
+  pos=Math.max(0,Math.min(20,(startOn?20:0)+dx));
+  knob.style.transform="translateX("+pos+"px)";
+  if(track)track.style.background=pos>10?"#30d158":"#e9e9ea";
+ }
+ function onUp(){
+  sw.removeEventListener("pointermove",onMove);
+  sw.removeEventListener("pointerup",onUp);
+  sw.removeEventListener("pointercancel",onUp);
+  sw.classList.remove("dragging");
+  knob.style.transform="";if(track)track.style.background="";
+  var next=moved?(pos>10):!startOn;
+  if(next!==input.checked){input.checked=next;input.dispatchEvent(new Event("change",{bubbles:true}));}
+ }
+ sw.addEventListener("pointermove",onMove);
+ sw.addEventListener("pointerup",onUp);
+ sw.addEventListener("pointercancel",onUp);
+});
+document.addEventListener("click",function(ev){
+ // The pointer handler above already toggled; stop the label default toggle.
+ if(ev.target.closest&&ev.target.closest(".switch"))ev.preventDefault();
+},true);
 load().catch(function(e){msg(e.message,1);});
 </script></body></html>`;
 

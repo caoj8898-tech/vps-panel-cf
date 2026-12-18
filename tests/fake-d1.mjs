@@ -23,8 +23,16 @@ export class FakeD1 {
     return stmt;
   }
   async batch(stmts) {
+    // Mirror D1: batch is a transaction, all-or-nothing.
     const out = [];
-    for (const s of stmts) out.push(await s.run());
+    this.db.exec("BEGIN");
+    try {
+      for (const s of stmts) out.push(await s.run());
+      this.db.exec("COMMIT");
+    } catch (e) {
+      try { this.db.exec("ROLLBACK"); } catch { }
+      throw e;
+    }
     return out;
   }
 }

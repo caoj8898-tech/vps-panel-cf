@@ -12,7 +12,7 @@
 | 配对 | `POST /api/pair {agent_id,hostname}` -> `{status:"pending"}` 或 `{status:"bound",server_id,token}`；同 IP 1 分钟最多 10 次；待绑定上限 50 | 相同 | 已做 |
 | 批准绑定 | 20261217.1 起只有「绑到已有服务器 / 拒绝」，没有新建档案选项；建档 ID 重复直接拒绝 | 相同（设置页批准，建档 ID 重复返回 409 不覆盖） | 已做 |
 | 限速/断流执行 | 面板回包下发指令，agent 本地 tc/iptables 执行，手动解除到下个周期 | 指令计算相同（limit/cutoff/手动解除 `throttle_cleared_until`） | 已做 |
-| Agent 自动更新 | 面板回包给 agent_sha + `/dl/agent.sh` 下载新版 agent | 未做：CF 版不托管 agent.sh，回包 update 为空，agent 不会自更新。Worker 本身靠 GitHub Actions 自动部署。后续可把 agent.sh 放进仓库静态文件或 GitHub raw 再下发 | 未做 |
+| Agent 自动更新 | 面板回包给 agent_sha + `/dl/agent.sh` 下载新版 agent | 已移植：agent.sh 内嵌 `src/agent-sh.js`（20261217.1 60 秒版），上报回包 `update={agent_sha,agent_url:/dl/agent.sh}`（已是新版则为空），`/dl/agent.sh` 凭 X-Agent-Token 下载；更新 Agent 用 `scripts/gen-agent-sh.mjs` 重新嵌入后部署 | 已做 |
 
 ## 登录与安全
 
@@ -69,16 +69,16 @@
 | 改登录名/密码 | 设置页（验当前密码） | 已做 |
 | 拖动排序 | 首页排序模式（原有） | 已做 |
 | 换 Token | 设置页「换 Token」按钮（旧版靠菜单/改配置） | 已做 |
-| 备份导出/导入 | 设置页导出 JSON + 粘贴导入；`scripts/import-from-panel.mjs` 导入旧 config.json + 历史分批 | 已做（新增） |
+| 备份导出/导入 | 设置页导出 JSON（v2：含 SLA reports/事件/告警去重/state，分页拼装）+ 粘贴导入（>1MB 自动分批，先全校验再单批事务写入）；`scripts/import-from-panel.mjs` 导入旧 config.json + 历史分批 | 已做（新增） |
 | GitHub token/webhook secret/repo 设置 | 不需要（Actions 部署） | 不适用 |
 | 隧道绑定菜单 | 不需要（CF 自定义域名） | 不适用 |
 | 一键卸载 | Worker 在 CF 后台删即可，仓库不装任何东西到服务器 | 不适用 |
 
 ## 告警与定时任务
 
-旧版：面板进程内每 60 秒检查。CF 版：Cron 每 5 分钟（`*/5 * * * *`）跑 `runCron`。
+旧版：面板进程内每 60 秒检查。CF 版：Cron 每 2 分钟（`*/2 * * * *`）跑 `runCron`。
 流量阈值（每阈值每周期一次）、离线/恢复、磁盘 90%（每天一次）、到期 7/3/1/0 天+已过期、IP 变更（上报时即时）、登录失败告警：全部保留，去重存 `sent_alerts`。状态：已做。
-差异：离线告警最多晚 5 分钟（Cron 间隔）；旧版 60 秒检查。免费版 Cron 触发器数量有限，只用一个触发器没问题。
+差异：离线告警最多晚约 2 分钟（Cron 间隔，用户定版）；旧版 60 秒检查。去重/恢复在 2 分钟节奏下已测。免费版 Cron 触发器数量有限，只用一个触发器没问题。
 
 ## 流量周期口径（重要差异）
 
@@ -100,9 +100,9 @@
 | Agent 上报 | 3 台 x 1440 次 | 4320 次请求 |
 | 首页轮询 | 15 秒一次、仅可见；按每天看 2 小时算 | 480 次请求 |
 | 详情/对比 | 60 秒一次、仅可见，偶尔看 | 约 60 次请求 |
-| Cron | 每 5 分钟 | 288 次 |
+| Cron | 每 2 分钟 | 720 次 |
 | 登录/设置/配对 | 偶尔 | 约 50 次 |
-| **合计** | | **约 5200 次/天，占免费额度约 5%** |
+| **合计** | | **约 5500 次/天，占全账号共享免费额度约 5.5%（加其他小项目合计约一成）** |
 
 极端情况：首页 24 小时一直开着且可见 = 5760 次/天，总量约 1.1 万/天，仍远低于 10 万。
 
@@ -112,10 +112,10 @@ D1 读取：`/api/state` 每次读服务器/状态/月度/SLA 分组/事件/待�
 
 ## 已知缺口（第一阶段诚实清单）
 
-1. Agent 自动更新未做（回包 update 为空，`/dl/agent.sh` 不存在）。Agent 本身不用改，但以后 agent.sh 有新版要手动更新，或第二阶段补托管。
+1. Agent 自动更新已移植（内嵌 agent.sh + `/dl/agent.sh` Token 下载 + 回包 update）。
 2. 旧 scrypt 密码不能迁移验证，导入后必须 `/setup` 重设（已做重设流程）。
 3. `period_tz=local` 口径从面板机时区改为北京时间（见上，DD/CC 需确认选 UTC 还是北京时间）。
-4. 离线告警延迟从约 1 分钟变成最多约 5 分钟（Cron 间隔）。
+4. 离线告警延迟最多约 2 分钟（Cron 每 2 分钟，用户定版；旧版约 1 分钟）。
 5. PBKDF2 10 万次是 Workers CPU 限制下的折中，弱于 scrypt；靠登录锁定 + 强密码补。
 6. 未在真实 Cloudflare 上部署验证（本阶段只做沙盒测试）；D1 批量导入、Cron、自定义域名都要部署时实测。
 7. Windows agent（windows/agent.ps1）未核对协议，默认与 agent.sh 相同字段，未验证。

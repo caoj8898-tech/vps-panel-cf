@@ -17,6 +17,12 @@ jobs:
           node-version: "22"
       - name: test
         run: node tests/run.mjs
+      - name: migrate D1
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: d1 migrations apply vps-panel-cf --remote
       - name: deploy
         uses: cloudflare/wrangler-action@v3
         with:

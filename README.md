@@ -1,6 +1,6 @@
 # Vps Panel CF 版 —— 跑在 Cloudflare 上的服务器监控面板
 
-这是 vps-panel 的 Cloudflare 版：面板跑在 Cloudflare Workers + D1 数据库上，不再需要一台面板机常开，也不用隧道。被监控服务器上的 Agent 不用改，只改面板地址（PANEL_URL）。
+这是 vps-panel 的 Cloudflare 版：面板跑在 Cloudflare Workers + D1 数据库上，不再需要一台面板机常开，也不用隧道。被监控服务器上的 Agent 不用改，只改面板地址（PANEL_URL）。Agent 自动更新和旧版一样：面板在上报回包里告诉 Agent 有新版，Agent 自己凭 Token 下载、校验 SHA-256 和语法后替换重启。
 
 这一版有的功能：
 
@@ -8,7 +8,9 @@
 - 点卡片看单机详情（24 小时 / 7 天 / 30 天曲线），「全部对比」按北京时间晚高峰 20:00-23:00 排名
 - 网页设置页代替旧菜单：建档、改配额/重置日/到期日、存活天数开关、限速/断流、告警推送（Telegram / Server酱 / Webhook，可发测试）、外观、改密码、备份导出导入
 - Agent 自动配对：批准时只能绑到已有服务器（先建档，再批准，和旧版一样）
-- 告警：离线/恢复、流量阈值、磁盘快满、到期提醒、IP 变更、登录失败锁定
+- 告警：离线/恢复（每 2 分钟检查，离线提醒最迟约 2 分钟）、流量阈值、磁盘快满、到期提醒、IP 变更、登录失败锁定
+- Agent 自动更新：和旧版同一套（回包下发新版校验和，Agent 自行下载校验替换）
+- 备份完整导出：服务器、设置、月流量、历史、SLA 记录、事件、告警去重状态全带走；备份再大也会自动分页导出、分批导入，导入先全校验再整批写入，不会导一半坏一半
 - 流量达标自动限速/保底断流（Agent 本地执行，指令随上报回包下发）
 - 登录密码支持特殊符号；输错 5 次锁 15 分钟
 - 推送代码到 GitHub 自动部署（自动升级）
@@ -22,7 +24,7 @@
 2. 建表：
    `wrangler d1 migrations apply vps-panel-cf --remote`
 3. 设置首次设密码的口令（推荐，防止别人抢先设密码）：
-   `wrangler secret put SETUP_TOKEN`，自己定一个口令。
+   `wrangler secret put SETUP_TOKEN`，自己定一个口令。这一步不要跳过：没设口令时，谁先打开 /setup 谁就能设密码。
    也可以改用 `wrangler secret put ADMIN_PASSWORD`，首次访问时自动用它建好登录密码。
 4. 部署：
    `wrangler deploy`
@@ -39,7 +41,7 @@
 3. 回设置页顶部「待绑定的 Agent」，选刚建的档案，点「绑到已有服务器」。
 4. 等约 1 分钟，首页刷新就能看到这台机上线。
 
-已经在用旧面板的 Agent：只改 agent 配置里的 PANEL_URL 为 CF 版域名，Token 不变（导入旧数据时 Token 会一起导入）。
+已经在用旧面板的 Agent：只改 agent 配置里的 PANEL_URL 为 CF 版域名（要用 https:// 开头，Agent 自动更新只认 https 地址，和旧版一样），Token 不变（导入旧数据时 Token 会一起导入）。
 
 ## 从旧面板导入数据
 
@@ -50,7 +52,7 @@ PANEL_URL=https://panel.example.com PANEL_USER=admin PANEL_PASS='你的密码' \
   node scripts/import-from-panel.mjs /path/to/config.json [history.json]
 ```
 
-history.json 怎么从旧面板导出，脚本开头注释里有现成命令。也可以在设置页粘贴旧 config.json 内容导入（历史多的时候用脚本分批）。
+history.json 怎么从旧面板导出，脚本开头注释里有现成命令。也可以在设置页粘贴旧 config.json 或本面板的备份 JSON 导入，内容超过 1MB 时设置页会自动分批。
 
 两个要注意的：
 
@@ -59,7 +61,17 @@ history.json 怎么从旧面板导出，脚本开头注释里有现成命令。�
 
 ## 费用和额度
 
-3 台服务器、Agent 每分钟上报一次：每天约 5200 次请求（上报 4320 + 首页轮询约 480 + 定时检查 288），Cloudflare 免费版是每天 10 万次请求，只用约 5%。数据库写入每天约 1.7 万行（免费版 10 万行/天），历史数据保留 35 天约几十 MB（免费版 5GB）。正常用完全在免费额度内。详细算法在 INVENTORY.md。
+3 台服务器、Agent 每分钟上报一次：每天约 5500 次请求（上报 4320 + 首页轮询约 480 + 每 2 分钟定时检查 720）。Cloudflare 免费版每天 10 万次请求是整个账号所有项目共享的，这个面板约占 5.5%，加上账号里其他小项目合计约一成。数据库写入每天约 1.7 万行（免费版 10 万行/天），历史数据保留 35 天约几十 MB（免费版 5GB）。正常用完全在免费额度内。详细算法在 INVENTORY.md。
+
+## 更新 Agent 版本
+
+面板内嵌的 Agent 是 `src/agent-sh.js`（当前为旧面板 20261217.1 的 60 秒版 agent.sh）。以后 agent.sh 出新版：
+
+```
+node scripts/gen-agent-sh.mjs /path/to/agent.sh
+```
+
+然后提交推送部署。Agent 下次上报发现校验和不同，就会自己下载新版、校验、替换、重启，和旧版一模一样；已经是新版的 Agent 不会重复下载。
 
 ## 本地测试
 
