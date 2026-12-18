@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, VERSION } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, VERSION, importData } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -310,8 +310,11 @@ async function main() {
     eq(imp.json.servers, 2, "import roundtrip servers");
     ok(imp.json.history > 0, "import roundtrip history");
     eq(imp.json.must_reset_password, false, "pbkdf2 export imports without reset");
-    const login3 = await req(env3, "/login", { method: "POST", body: { username: "boss", password: "New!Pass#1" } });
-    eq(login3.status, 200, "imported password works");
+    eq(imp.json.login_preserved, true, "import preserves existing login");
+    const login3 = await req(env3, "/login", { method: "POST", body: { username: "admin", password: "temp!pass" } });
+    eq(login3.status, 200, "current password still works after import");
+    const login3b = await req(env3, "/login", { method: "POST", body: { username: "boss", password: "New!Pass#1" } });
+    eq(login3b.status, 401, "imported credentials ignored when login exists");
     // old panel config.json with scrypt hash
     const env4 = makeEnv();
     const { auth: auth4 } = await setupAdmin(env4, "temp!pass");
@@ -322,19 +325,21 @@ async function main() {
       servers: [{ id: "cc", name: "CC", token: "oldtoken123", quota_gb: 1000, reset_day: 28, net_mode: "both", period_tz: "local" }],
     };
     const imp4 = await req(env4, "/api/settings/import", { method: "POST", headers: auth4, body: { config: oldCfg, history: [{ server_id: "cc", ts: T0, cpu_pct: 5 }] } });
-    eq(imp4.json.must_reset_password, true, "old scrypt import forces password reset");
+    eq(imp4.json.must_reset_password, false, "old scrypt import does not force reset when login exists");
+    eq(imp4.json.login_preserved, true, "old scrypt import preserves current login");
     eq(imp4.json.servers, 1, "old config servers imported");
-    const login4 = await req(env4, "/login", { method: "POST", body: { username: "admin", password: "whatever" } });
-    eq(login4.status, 401, "login blocked until reset after scrypt import");
+    const login4 = await req(env4, "/login", { method: "POST", body: { username: "admin", password: "temp!pass" } });
+    eq(login4.status, 200, "current password works after scrypt import (no lockout)");
+    const stillAuthed4 = await req(env4, "/api/settings", { headers: auth4 });
+    eq(stillAuthed4.status, 200, "session stays logged in after scrypt import");
+    eq(stillAuthed4.json.dashboard_user, "admin", "username unchanged after scrypt import");
     const reset = await req(env4, "/setup", { method: "POST", body: { username: "admin", password: "Fresh!Pass9", password2: "Fresh!Pass9" } });
-    eq(reset.status, 200, "setup resets password after scrypt import");
-    const login5 = await req(env4, "/login", { method: "POST", body: { username: "admin", password: "Fresh!Pass9" } });
-    eq(login5.status, 200, "login after reset");
+    eq(reset.status, 409, "setup stays closed after preserved-login import");
     // agent token from old config still reports (agent unchanged)
     const rep = await req(env4, "/api/report", { method: "POST", headers: { "X-Token": "oldtoken123" }, body: agentPayload() });
     eq(rep.status, 200, "old agent token still works after import");
     // delete server
-    const del = await req(env4, "/api/settings/servers/cc", { method: "DELETE", headers: { Cookie: (reset.headers.get("Set-Cookie") || "").split(";")[0] } });
+    const del = await req(env4, "/api/settings/servers/cc", { method: "DELETE", headers: auth4 });
     eq(del.status, 200, "delete server");
   }
   // --- audit fixes: XSS numeric sanitize + import validation ---
@@ -448,7 +453,9 @@ async function main() {
     const imp8 = await req(env8, "/api/settings/import", { method: "POST", headers: auth8, body: exp7.json, now: T0 + 1080 });
     eq(imp8.json.ok, true, "full export imports");
     ok(imp8.json.reports >= 3 && imp8.json.events > 0 && imp8.json.sent_alerts > 0, "import restores reports/events/dedup counts");
-    const login8 = await req(env8, "/login", { method: "POST", body: { username: "admin", password: "Gap!Pass1" } });
+    eq(imp8.json.login_preserved, true, "full export import preserves existing login");
+    const login8 = await req(env8, "/login", { method: "POST", body: { username: "admin", password: "temp!pass" } });
+    eq(login8.status, 200, "preserved password logs in after full import");
     const auth8b = { Cookie: (login8.headers.get("Set-Cookie") || "").split(";")[0] };
     const st8 = await req(env8, "/api/state", { headers: auth8b, now: T0 + 1080 });
     ok(st8.json.servers[0].sla_pct > 0, "SLA survives export/import (not zeroed)");
@@ -508,7 +515,7 @@ async function main() {
     const winner = (rA.status === 200 ? rA : rB).json.server;
     eq(raceList.json.servers[0].token, winner.token, "race winner token not overwritten");
   }
-  // --- chunked >1MB import: base changes user/password, session re-issued ---
+  // --- chunked >1MB import: existing login preserved, session stays valid ---
   {
     const env11 = makeEnv();
     const { auth: auth11 } = await setupAdmin(env11, "First!Pass1");
@@ -526,32 +533,29 @@ async function main() {
     const base = { ...bigImport, history: undefined, reports: undefined, replace_aux: true };
     const baseRes = await req(env11, "/api/settings/import", { method: "POST", headers: auth11, body: base });
     eq(baseRes.status, 200, "chunked import base ok");
-    eq(baseRes.json.must_reset_password, true, "chunked import base flags scrypt reset");
-    const newCookie = (baseRes.headers.get("Set-Cookie") || "").split(";")[0];
-    ok(newCookie.startsWith("vps_session=") && newCookie !== auth11.Cookie, "import re-issues session cookie for imported user");
-    // Old cookie is dead after username change (this was the live bug:
-    // chunk 2 got 401 and the import silently stopped).
-    const stale = await req(env11, "/api/settings/import", { method: "POST", headers: auth11, body: { chunk: true, history: hist.slice(0, 500) } });
-    eq(stale.status, 401, "old session invalid after import username change");
-    let authNow = { Cookie: newCookie }, chunkFails = 0, histImported = 0, repsImported = 0;
+    eq(baseRes.json.must_reset_password, false, "chunked import base does not flag scrypt reset");
+    eq(baseRes.json.login_preserved, true, "chunked import base preserves login");
+    // Original session must keep working for every chunk (no username
+    // change, no cookie swap needed) and the password must be untouched.
+    let authNow = auth11, chunkFails = 0, histImported = 0, repsImported = 0;
     for (let i = 0; i < hist.length; i += 500) {
       const r = await req(env11, "/api/settings/import", { method: "POST", headers: authNow, body: { chunk: true, history: hist.slice(i, i + 500) } });
       if (r.status !== 200) chunkFails++; else histImported += r.json.history;
-      const c = (r.headers.get("Set-Cookie") || "").split(";")[0];
-      if (c) authNow = { Cookie: c };
     }
     for (let i = 0; i < reps.length; i += 500) {
       const r = await req(env11, "/api/settings/import", { method: "POST", headers: authNow, body: { chunk: true, reports: reps.slice(i, i + 500) } });
       if (r.status !== 200) chunkFails++; else repsImported += r.json.reports;
-      const c = (r.headers.get("Set-Cookie") || "").split(";")[0];
-      if (c) authNow = { Cookie: c };
     }
     eq(chunkFails, 0, "all history/reports chunks succeed with re-issued session");
     eq(histImported, 6000, "chunked import history rows all in");
     eq(repsImported, 2000, "chunked import SLA rows all in");
-    const afterImp = await req(env11, "/api/settings", { headers: authNow });
-    eq(afterImp.status, 200, "settings reload works right after chunked import");
-    eq(afterImp.json.dashboard_user, "olduser", "imported username in effect");
+    const afterImp = await req(env11, "/api/settings", { headers: auth11 });
+    eq(afterImp.status, 200, "original session still logged in after large chunked import");
+    eq(afterImp.json.dashboard_user, "admin", "username unchanged after large import");
+    const relogin11 = await req(env11, "/login", { method: "POST", body: { username: "admin", password: "First!Pass1" } });
+    eq(relogin11.status, 200, "password unchanged after large import");
+    const oldLogin11 = await req(env11, "/login", { method: "POST", body: { username: "olduser", password: "First!Pass1" } });
+    eq(oldLogin11.status, 401, "imported username not adopted");
     // Small (single-shot) old-config import: same session continuity.
     const env12 = makeEnv();
     const { auth: auth12 } = await setupAdmin(env12, "First!Pass1");
@@ -561,10 +565,27 @@ async function main() {
       history: [{ server_id: "cc", ts: T0, cpu_pct: 5 }],
     } });
     eq(small.status, 200, "small import ok");
-    const smallCookie = (small.headers.get("Set-Cookie") || "").split(";")[0];
-    const reload12 = await req(env12, "/api/settings", { headers: { Cookie: smallCookie } });
-    eq(reload12.status, 200, "settings reload works right after small import");
+    eq(small.json.login_preserved, true, "small import preserves login");
+    eq(small.json.must_reset_password, false, "small scrypt import no reset when login exists");
+    const reload12 = await req(env12, "/api/settings", { headers: auth12 });
+    eq(reload12.status, 200, "original session works right after small import");
+    eq(reload12.json.dashboard_user, "admin", "small import username unchanged");
     eq(reload12.json.servers.length, 1, "small import server present after reload");
+    // No usable login yet: imported credentials are adopted; scrypt still
+    // forces /setup, PBKDF2 logs in directly.
+    const envNoLogin = makeEnv();
+    const impNoLogin = await importData(envNoLogin.DB, { config: { dashboard_user: "olduser", dashboard_password: "scrypt$c2FsdA==$aGFzaA==", servers: [{ id: "dd", name: "DD", token: "tok-dd" }] } }, T0);
+    eq(impNoLogin.must_reset_password, true, "no-login scrypt import still forces setup reset");
+    eq(impNoLogin.login_preserved, false, "no-login import does not claim preserved login");
+    const blockedNoLogin = await req(envNoLogin, "/login", { method: "POST", body: { username: "olduser", password: "whatever" } });
+    eq(blockedNoLogin.status, 401, "no-login scrypt import login blocked until setup");
+    const setupNoLogin = await req(envNoLogin, "/setup", { method: "POST", body: { username: "olduser", password: "Fresh!Pass9", password2: "Fresh!Pass9" } });
+    eq(setupNoLogin.status, 200, "setup works after no-login scrypt import");
+    const envPbkdf2 = makeEnv();
+    const impPbkdf2 = await importData(envPbkdf2.DB, { format: "vps-panel-cf", settings: { dashboard_user: "boss", dashboard_password: await hashPassword("Boss!Pass1") }, servers: [{ id: "dd", name: "DD", token: "tok-dd" }] }, T0);
+    eq(impPbkdf2.must_reset_password, false, "no-login pbkdf2 import needs no reset");
+    const loginPbkdf2 = await req(envPbkdf2, "/login", { method: "POST", body: { username: "boss", password: "Boss!Pass1" } });
+    eq(loginPbkdf2.status, 200, "no-login pbkdf2 imported password works");
     // Import UI feedback lives next to the button (top-of-page msg was
     // invisible at the bottom card -> looked like "click does nothing").
     ok(SETTINGS_HTML.includes('id="import_msg"') && SETTINGS_HTML.includes('id="import_btn"'), "import status element next to button");
@@ -574,7 +595,8 @@ async function main() {
     ok(SETTINGS_HTML.includes("选取文件导入") && SETTINGS_HTML.includes("async function importFile") && SETTINGS_HTML.includes("file.text()"), "file import reads selected file");
     ok(SETTINGS_HTML.includes("await importBackup(raw,file.name)"), "file import reuses chunked import flow");
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
-    eq(VERSION, "v20261218.4", "single VERSION constant is v20261218.4");
+    ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
+    eq(VERSION, "v20261218.5", "single VERSION constant is v20261218.5");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();

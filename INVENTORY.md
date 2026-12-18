@@ -19,7 +19,7 @@
 | 项目 | 旧版 | CF 版 | 状态 |
 |---|---|---|---|
 | 用户名+密码登录，特殊符号 | 支持（20261217 修过） | 支持，测试含空格/符号/中文密码 | 已做 |
-| 密码哈希 | scrypt `scrypt$salt$hash` | PBKDF2-SHA256 10 万次，格式 `pbkdf2-sha256$100000$salt$hash`（Workers 没有 scrypt）。旧 scrypt 哈希导入后无法验证，强制走 `/setup` 重设密码 | 部分（已写明） |
+| 密码哈希 | scrypt `scrypt$salt$hash` | PBKDF2-SHA256 10 万次，格式 `pbkdf2-sha256$100000$salt$hash`（Workers 没有 scrypt）。旧 scrypt 哈希无法验证；面板已有可用登录时导入保留当前账号不覆盖，只有无可用登录时才采用导入账号并走 `/setup` 重设 | 部分（已写明） |
 | 旧明文密码 | 登录成功后自动改哈希 | 相同 | 已做 |
 | 登录锁定 | 同 IP 10 分钟错 5 次锁 15 分钟 + 告警（每小时最多一次） | 相同，存 D1 `login_fails`（旧版是内存，重启清零；CF 版持久） | 已做 |
 | 会话 Cookie | 90 天，HttpOnly，SameSite=Lax，Secure 只在 https 时加（http://IP 直连不能加） | 90 天，HttpOnly + Secure + SameSite=Lax（CF 只有 https，永远加 Secure）；改密码轮换会话密钥，旧 Cookie 失效 | 已做 |
@@ -113,7 +113,7 @@ D1 读取：`/api/state` 每次读服务器/状态/月度/SLA 分组/事件/待�
 ## 已知缺口（第一阶段诚实清单）
 
 1. Agent 自动更新已移植（内嵌 agent.sh + `/dl/agent.sh` Token 下载 + 回包 update）。
-2. 旧 scrypt 密码不能迁移验证，导入后必须 `/setup` 重设（已做重设流程）。
+2. 旧 scrypt 密码不能迁移验证；面板已有可用登录时导入不覆盖账号，无可用登录时才必须 `/setup` 重设（已做重设流程）。
 3. `period_tz=local` 口径从面板机时区改为北京时间（见上，DD/CC 需确认选 UTC 还是北京时间）。
 4. 离线告警延迟最多约 2 分钟（Cron 每 2 分钟，用户定版；旧版约 1 分钟）。
 5. PBKDF2 10 万次是 Workers CPU 限制下的折中，弱于 scrypt；靠登录锁定 + 强密码补。

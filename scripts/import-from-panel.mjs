@@ -14,7 +14,7 @@
 //     'ping1',ping1,'ping2',ping2,'ping3',ping3,
 //     'loss1',loss1,'loss2',loss2,'loss3',loss3)) FROM history;" > history.json
 // 历史按每批 500 行分批导入（单次请求有 1MB 上限）。
-// 注意: 旧密码是 scrypt 哈希，Cloudflare 版验不了，导入后要打开 /setup 重设密码。
+// 注意: 面板已有可用登录时导入保留当前账号；只有无可用登录且旧密码是 scrypt 时才要打开 /setup 重设。
 import { readFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
@@ -29,7 +29,7 @@ const history = files[1] ? JSON.parse(readFileSync(files[1], "utf8")) : [];
 const servers = config.servers || [];
 console.log(`config: 服务器 ${servers.length} 台 (${servers.map((s) => s.id).join(", ")})`);
 console.log(`history: ${history.length} 行`);
-console.log(`密码格式: ${String(config.dashboard_password || "").startsWith("scrypt$") ? "scrypt（导入后需 /setup 重设）" : "其他"}`);
+console.log(`密码格式: ${String(config.dashboard_password || "").startsWith("scrypt$") ? "scrypt（面板已有登录则保留当前账号，无可用登录才需 /setup 重设）" : "其他"}`);
 if (dryRun) { console.log("--dry-run: 只看不导入"); process.exit(0); }
 
 const base = (process.env.PANEL_URL || "").replace(/\/$/, "");

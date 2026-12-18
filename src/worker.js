@@ -853,6 +853,17 @@ export async function importData(db, data, nowSec) {
   const stmts = [];
   const prep = (sql, ...args) => stmts.push(db.prepare(sql).bind(...args));
   let mustReset = false;
+  let loginPreserved = false;
+  // If this panel already has a usable login (PBKDF2, or legacy plaintext
+  // that verifyPassword can still check), importing must never overwrite it
+  // with the backup's credentials — old-panel scrypt hashes can't be
+  // verified in Workers, so overwriting forced a /setup reset and could
+  // lock the admin out after logout. Only a panel with no usable login
+  // adopts the imported credentials (scrypt then still forces /setup).
+  const currentSettings = await getSettings(db);
+  const currentPwd = String(currentSettings.dashboard_password || "");
+  const hasUsableLogin = !!currentPwd && !currentPwd.startsWith("scrypt$")
+    && currentSettings.must_reset_password !== "1";
 
   // --- servers (validate all first; invalid IDs skipped for old-config
   // compatibility, duplicate IDs inside one import rejected outright) ---
@@ -893,7 +904,6 @@ export async function importData(db, data, nowSec) {
   const settingsIn = isCf ? (data.settings || {}) : cfg;
   if (settingsIn && typeof settingsIn === "object") {
     const setS = (k, v) => prep("INSERT INTO settings (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", k, String(v));
-    if (settingsIn.dashboard_user) setS("dashboard_user", settingsIn.dashboard_user);
     if (settingsIn.site_title !== undefined && settingsIn.site_title !== "") setS("site_title", settingsIn.site_title);
     if (settingsIn.bg_color) setS("bg_color", settingsIn.bg_color);
     if (settingsIn.alerts) {
@@ -901,10 +911,17 @@ export async function importData(db, data, nowSec) {
       setS("alerts", JSON.stringify(settingsIn.alerts));
     }
     const pwd = settingsIn.dashboard_password || "";
-    if (pwd) {
-      setS("dashboard_password", pwd);
-      if (String(pwd).startsWith("scrypt$")) { mustReset = true; setS("must_reset_password", "1"); }
-      else setS("must_reset_password", "0");
+    if (hasUsableLogin) {
+      // Keep current username/password hash exactly as-is; ignore any
+      // imported credentials. Session stays valid, no /setup reset.
+      loginPreserved = true;
+    } else {
+      if (settingsIn.dashboard_user) setS("dashboard_user", settingsIn.dashboard_user);
+      if (pwd) {
+        setS("dashboard_password", pwd);
+        if (String(pwd).startsWith("scrypt$")) { mustReset = true; setS("must_reset_password", "1"); }
+        else setS("must_reset_password", "0");
+      }
     }
   }
 
@@ -989,6 +1006,7 @@ export async function importData(db, data, nowSec) {
     ok: true, servers: serverCount === null ? servers.length : serverCount,
     monthly: monthlyCount, history: historyCount, reports: reportCount,
     events: eventCount, sent_alerts: alertCount, must_reset_password: mustReset,
+    login_preserved: loginPreserved,
   };
 }
 
@@ -1373,13 +1391,15 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     if (error) return json({ error: error === 413 ? "单次导入超过 1MB：设置页会自动分批，脚本导入请分批" : "请求格式不对" }, error);
     const r = await importData(db, data, nowSec);
     if (r.error) return json({ error: r.error }, r.status || 400);
-    // Import may change dashboard_user/password (old config: different username + scrypt),
-    // which invalidates the current session cookie (token is bound to the
-    // username). Re-issue a session for the imported account so the settings
-    // page's chunked import (>1MB: base first, then history/reports chunks)
-    // and its reload keep working instead of dying with 401 mid-import.
-    // The caller was already authenticated as admin to reach this endpoint;
-    // must_reset_password still forces /setup before the next login.
+    // When the panel already has a usable login, import preserves it, so
+    // the current session simply stays valid. Only when imported
+    // credentials were adopted (no usable login before) may the username
+    // change; re-issuing a session either way keeps the settings page's
+    // chunked import (>1MB: base first, then history/reports chunks) and
+    // its reload working instead of dying with 401 mid-import. The caller
+    // was already authenticated as admin to reach this endpoint;
+    // must_reset_password still forces /setup before the next login in
+    // the adopted-scrypt case.
     const fresh = await getSettings(db);
     const cookie = await issueSession(db, fresh, nowSec);
     return json(r, 200, { "Set-Cookie": cookie });

@@ -230,7 +230,7 @@ async function importBackup(rawOverride,sourceName){
    for(i=0;i<hist.length;i+=500){await post("/api/settings/import",{chunk:true,history:hist.slice(i,i+500)});imsg("正在导入历史 "+Math.min(i+500,hist.length)+"/"+hist.length+" 行");}
    for(i=0;i<reps.length;i+=500){await post("/api/settings/import",{chunk:true,reports:reps.slice(i,i+500)});imsg("正在导入 SLA 记录 "+Math.min(i+500,reps.length)+"/"+reps.length+" 行");}
   }
-  imsg("导入完成：服务器 "+d.servers+" 台"+(d.must_reset_password?"；旧密码无法迁移，请打开 /setup 用设置口令重设密码":""));
+  imsg("导入完成：服务器 "+d.servers+" 台"+(d.must_reset_password?"；旧密码无法迁移，请打开 /setup 用设置口令重设密码":(d.login_preserved?"；登录账号保持不变":"")));
   load().catch(function(){});
  }catch(e){imsg("导入失败："+e.message,1);}
  if(btn)btn.disabled=false;
