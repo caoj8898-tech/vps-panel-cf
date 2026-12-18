@@ -69,6 +69,9 @@ export function escHtml(s) {
   return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 export function validColor(v) { return /^#[0-9a-fA-F]{6}$/.test(String(v || "")); }
+export function siteTitle(settings) {
+  return String(settings?.site_title || "").trim() || "Boss j的服务器";
+}
 export function cleanSysinfo(v) {
   const s = String(v || "").trim().slice(0, 32);
   if (s === "独立服务器") return s;
@@ -331,7 +334,7 @@ export async function notify(settings, text, fetchFn = fetch) {
   const alerts = alertsOf(settings);
   // Prefix the panel title so several panels sharing one Telegram bot/chat
   // (or webhook) are distinguishable. Internal events keep the raw text.
-  const title = String(settings.site_title || "Boss j的服务器").trim() || "Boss j的服务器";
+  const title = siteTitle(settings);
   if (!String(text).startsWith(`[${title}]`)) text = `[${title}] ${text}`;
   const channels = [], failed = [];
   const tg = alerts.telegram || {};
@@ -477,7 +480,7 @@ function needsSetup(settings) {
 }
 function pageWithTitle(tpl, settings, extra = {}) {
   let out = tpl.replaceAll("__VERSION__", VERSION)
-    .replaceAll("__SITE_TITLE__", escHtml(settings.site_title || "Boss j的服务器"))
+    .replaceAll("__SITE_TITLE__", escHtml(siteTitle(settings)))
     .replaceAll("__BG_COLOR__", validColor(settings.bg_color) ? settings.bg_color : "#eef1f4")
     // Explicitly-set background wins even in dark mode (inline style beats
     // the prefers-color-scheme rule); unset keeps the old dark-mode black.
@@ -1231,9 +1234,9 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     });
   }
   if (path === "/manifest.webmanifest" && (method === "GET" || method === "HEAD")) {
-    const title = settings.site_title || "Boss j的服务器";
+    const title = siteTitle(settings);
     const manifest = {
-      name: title, short_name: "Vps Panel", lang: "zh-CN",
+      name: title, short_name: title, lang: "zh-CN",
       start_url: "/", scope: "/", display: "standalone",
       background_color: validColor(settings.bg_color) ? settings.bg_color : "#eef1f4",
       theme_color: "#eef1f4",
@@ -1245,7 +1248,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     };
     return new Response(method === "HEAD" ? null : JSON.stringify(manifest), {
       status: 200,
-      headers: { "Content-Type": "application/manifest+json; charset=utf-8", "Cache-Control": "public, max-age=3600" },
+      headers: { "Content-Type": "application/manifest+json; charset=utf-8", "Cache-Control": "no-cache, must-revalidate" },
     });
   }
 
@@ -1428,7 +1431,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
   // Settings APIs
   if (path === "/api/settings" && method === "GET") {
     return json({
-      site_title: settings.site_title || "Boss j的服务器",
+      site_title: siteTitle(settings),
       bg_color: validColor(settings.bg_color) ? settings.bg_color : "#eef1f4",
       dashboard_user: settings.dashboard_user || "admin",
       alerts: alertsOf(settings),

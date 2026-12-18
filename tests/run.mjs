@@ -596,7 +596,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("await importBackup(raw,file.name)"), "file import reuses chunked import flow");
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
-    eq(VERSION, "v20261218.7", "single VERSION constant is v20261218.7");
+    eq(VERSION, "v20261218.8", "single VERSION constant is v20261218.8");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -772,6 +772,24 @@ async function main() {
     }
     const man = await req(envPwa, "/manifest.webmanifest");
     ok(man.status === 200 && (man.headers.get("Content-Type") || "").includes("application/manifest+json"), "manifest route content-type");
+    eq(man.json.name, "Boss j的服务器", "manifest default name is site title");
+    eq(man.json.short_name, "Boss j的服务器", "manifest default short_name is site title, not generic");
+    ok((man.headers.get("Cache-Control") || "").includes("no-cache"), "manifest not stale-cached after title change");
+    const apple = await handleFetch(new Request("https://vpspanel.example/apple-touch-icon.png"), envPwa, fetch, T0);
+    const appleBuf = Buffer.from(await apple.arrayBuffer());
+    eq(createHash("sha256").update(appleBuf).digest("hex"),
+      "f9cab8de399df8214d4afa3193dc557d7505fd9b99a26f5bc3c29a48507830f2",
+      "apple-touch-icon is exact old panel ICON_PNG bytes");
+    const { auth: authPwa } = await setupAdmin(envPwa, "PwaPass1!");
+    await req(envPwa, "/api/settings/appearance", { method: "POST", headers: authPwa, body: { site_title: "自定义面板名", bg_color: "#eef1f4" } });
+    const manCustom = await req(envPwa, "/manifest.webmanifest");
+    eq(manCustom.json.name, "自定义面板名", "manifest name follows custom site_title");
+    eq(manCustom.json.short_name, "自定义面板名", "manifest short_name follows custom site_title");
+    for (const [path, headers] of [["/", authPwa], ["/settings", authPwa], ["/login", {}]]) {
+      const page = await req(envPwa, path, { headers });
+      ok(page.text.includes('name="apple-mobile-web-app-title" content="自定义面板名"'),
+        path + " apple-mobile-web-app-title follows custom site_title");
+    }
     ok(man.json && man.json.display === "standalone" && man.json.start_url === "/" && man.json.icons.length === 3
       && man.json.icons.some((i) => i.sizes === "512x512" && i.purpose === "maskable")
       && man.json.icons.some((i) => i.sizes === "192x192"), "manifest valid standalone + 192/512/maskable icons");
