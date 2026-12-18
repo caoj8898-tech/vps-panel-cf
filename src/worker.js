@@ -236,6 +236,10 @@ function alertsOf(settings) {
 // ---------- notify ----------
 export async function notify(settings, text, fetchFn = fetch) {
   const alerts = alertsOf(settings);
+  // Prefix the panel title so several panels sharing one Telegram bot/chat
+  // (or webhook) are distinguishable. Internal events keep the raw text.
+  const title = String(settings.site_title || "Boss j的服务器").trim() || "Boss j的服务器";
+  if (!String(text).startsWith(`[${title}]`)) text = `[${title}] ${text}`;
   const channels = [], failed = [];
   const tg = alerts.telegram || {};
   if (tg.bot_token && tg.chat_id) {
@@ -380,7 +384,10 @@ function needsSetup(settings) {
 }
 function pageWithTitle(tpl, settings, extra = {}) {
   let out = tpl.replaceAll("__SITE_TITLE__", escHtml(settings.site_title || "Boss j的服务器"))
-    .replaceAll("__BG_COLOR__", validColor(settings.bg_color) ? settings.bg_color : "#eef1f4");
+    .replaceAll("__BG_COLOR__", validColor(settings.bg_color) ? settings.bg_color : "#eef1f4")
+    // Explicitly-set background wins even in dark mode (inline style beats
+    // the prefers-color-scheme rule); unset keeps the old dark-mode black.
+    .replaceAll("__BG_STYLE__", validColor(settings.bg_color) ? ` style="background:${settings.bg_color}"` : "");
   for (const [k, v] of Object.entries(extra)) out = out.replaceAll(k, escHtml(v));
   return out;
 }
@@ -1315,9 +1322,10 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
   }
   if (path === "/api/settings/alerts/test" && method === "POST") {
     const res = await notify(settings, "✅ vps-panel-cf 测试推送：告警通道配置成功", fetchFn);
-    if (!res.ok.length && !res.failed.length) return json({ ok: false, error: "还没配置任何推送通道", channels: [], failed: [] });
+    if (!res.ok.length && !res.failed.length) return json({ ok: false, error: "还没配置任何推送通道，先填 Telegram/Server酱/Webhook 并保存", channels: [], failed: [] }, 400);
     return json({ ok: res.failed.length === 0, channels: res.ok, failed: res.failed,
-      ...(res.failed.length ? { error: `这些通道发送失败：${res.failed.join("、")}，检查 Token/地址` } : {}) });
+      ...(res.failed.length ? { error: `这些通道发送失败：${res.failed.join("、")}，检查 Token/地址` } : {}) },
+      res.failed.length ? 502 : 200);
   }
   if (path === "/api/settings/appearance" && method === "POST") {
     const { data, error } = await readJson(req);
@@ -1338,9 +1346,15 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     if (data.username) await setSetting(db, "dashboard_user", String(data.username).trim());
     await setSetting(db, "dashboard_password", await hashPassword(data.new_password));
     await setSetting(db, "must_reset_password", "0");
-    // Rotate session secret so old cookies stop working.
-    await setSetting(db, "session_secret", randToken(32));
-    return json({ ok: true });
+    // Rotate session secret so old cookies stop working, then re-issue a
+    // session for this browser so changing the password doesn't silently
+    // kick the admin to /login on the next click.
+    const secret = randToken(32);
+    await setSetting(db, "session_secret", secret);
+    const fresh = await getSettings(db);
+    fresh.session_secret = secret;
+    const cookie = await issueSession(db, fresh, nowSec);
+    return json({ ok: true }, 200, { "Set-Cookie": cookie });
   }
   if (path === "/api/settings/export" && method === "GET") {
     const q = url.searchParams;
@@ -1355,7 +1369,17 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     const { data, error } = await readJson(req);
     if (error) return json({ error: error === 413 ? "单次导入超过 1MB：设置页会自动分批，脚本导入请分批" : "请求格式不对" }, error);
     const r = await importData(db, data, nowSec);
-    return r.error ? json({ error: r.error }, r.status || 400) : json(r);
+    if (r.error) return json({ error: r.error }, r.status || 400);
+    // Import may change dashboard_user/password (old config: different username + scrypt),
+    // which invalidates the current session cookie (token is bound to the
+    // username). Re-issue a session for the imported account so the settings
+    // page's chunked import (>1MB: base first, then history/reports chunks)
+    // and its reload keep working instead of dying with 401 mid-import.
+    // The caller was already authenticated as admin to reach this endpoint;
+    // must_reset_password still forces /setup before the next login.
+    const fresh = await getSettings(db);
+    const cookie = await issueSession(db, fresh, nowSec);
+    return json(r, 200, { "Set-Cookie": cookie });
   }
   return new Response("not found", { status: 404 });
 }

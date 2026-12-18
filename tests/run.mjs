@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, hashPassword, verifyPassword, agentSha, AGENT_SH } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -507,6 +507,135 @@ async function main() {
     eq(raceList.json.servers.filter((x) => x.id === "race").length, 1, "race leaves exactly one archive");
     const winner = (rA.status === 200 ? rA : rB).json.server;
     eq(raceList.json.servers[0].token, winner.token, "race winner token not overwritten");
+  }
+  // --- chunked >1MB import: base changes user/password, session re-issued ---
+  {
+    const env11 = makeEnv();
+    const { auth: auth11 } = await setupAdmin(env11, "First!Pass1");
+    // Build a >1MB old-panel import exactly like the settings UI splits it:
+    // base (config, no history/reports) first, then 500-row chunks.
+    const hist = [], reps = [];
+    for (let i = 0; i < 6000; i++) hist.push({ server_id: "dd", ts: T0 - i * 60, cpu_pct: 1.5, mem_pct: 2.5, disk_pct: 3.5, rx_speed: 100, tx_speed: 200, ping1: 10, ping2: 11, ping3: 12, loss1: 0, loss2: 0, loss3: 0 });
+    for (let i = 0; i < 2000; i++) reps.push({ server_id: "dd", ts: T0 - i * 60, rx_total: i, tx_total: i * 2 });
+    const bigImport = {
+      config: { dashboard_user: "olduser", dashboard_password: "scrypt$c2FsdA==$aGFzaA==", site_title: "Boss j的服务器",
+        servers: [{ id: "dd", name: "DD", token: "tok-dd" }] },
+      history: hist, reports: reps,
+    };
+    ok(JSON.stringify(bigImport).length > 1048576, "chunked-import fixture is >1MB");
+    const base = { ...bigImport, history: undefined, reports: undefined, replace_aux: true };
+    const baseRes = await req(env11, "/api/settings/import", { method: "POST", headers: auth11, body: base });
+    eq(baseRes.status, 200, "chunked import base ok");
+    eq(baseRes.json.must_reset_password, true, "chunked import base flags scrypt reset");
+    const newCookie = (baseRes.headers.get("Set-Cookie") || "").split(";")[0];
+    ok(newCookie.startsWith("vps_session=") && newCookie !== auth11.Cookie, "import re-issues session cookie for imported user");
+    // Old cookie is dead after username change (this was the live bug:
+    // chunk 2 got 401 and the import silently stopped).
+    const stale = await req(env11, "/api/settings/import", { method: "POST", headers: auth11, body: { chunk: true, history: hist.slice(0, 500) } });
+    eq(stale.status, 401, "old session invalid after import username change");
+    let authNow = { Cookie: newCookie }, chunkFails = 0, histImported = 0, repsImported = 0;
+    for (let i = 0; i < hist.length; i += 500) {
+      const r = await req(env11, "/api/settings/import", { method: "POST", headers: authNow, body: { chunk: true, history: hist.slice(i, i + 500) } });
+      if (r.status !== 200) chunkFails++; else histImported += r.json.history;
+      const c = (r.headers.get("Set-Cookie") || "").split(";")[0];
+      if (c) authNow = { Cookie: c };
+    }
+    for (let i = 0; i < reps.length; i += 500) {
+      const r = await req(env11, "/api/settings/import", { method: "POST", headers: authNow, body: { chunk: true, reports: reps.slice(i, i + 500) } });
+      if (r.status !== 200) chunkFails++; else repsImported += r.json.reports;
+      const c = (r.headers.get("Set-Cookie") || "").split(";")[0];
+      if (c) authNow = { Cookie: c };
+    }
+    eq(chunkFails, 0, "all history/reports chunks succeed with re-issued session");
+    eq(histImported, 6000, "chunked import history rows all in");
+    eq(repsImported, 2000, "chunked import SLA rows all in");
+    const afterImp = await req(env11, "/api/settings", { headers: authNow });
+    eq(afterImp.status, 200, "settings reload works right after chunked import");
+    eq(afterImp.json.dashboard_user, "olduser", "imported username in effect");
+    // Small (single-shot) old-config import: same session continuity.
+    const env12 = makeEnv();
+    const { auth: auth12 } = await setupAdmin(env12, "First!Pass1");
+    const small = await req(env12, "/api/settings/import", { method: "POST", headers: auth12, body: {
+      config: { dashboard_user: "olduser", dashboard_password: "scrypt$c2FsdA==$aGFzaA==",
+        servers: [{ id: "cc", name: "CC", token: "tok-cc" }] },
+      history: [{ server_id: "cc", ts: T0, cpu_pct: 5 }],
+    } });
+    eq(small.status, 200, "small import ok");
+    const smallCookie = (small.headers.get("Set-Cookie") || "").split(";")[0];
+    const reload12 = await req(env12, "/api/settings", { headers: { Cookie: smallCookie } });
+    eq(reload12.status, 200, "settings reload works right after small import");
+    eq(reload12.json.servers.length, 1, "small import server present after reload");
+    // Import UI feedback lives next to the button (top-of-page msg was
+    // invisible at the bottom card -> looked like "click does nothing").
+    ok(SETTINGS_HTML.includes('id="import_msg"') && SETTINGS_HTML.includes('id="import_btn"'), "import status element next to button");
+    ok(SETTINGS_HTML.includes("正在导入，请稍等") && SETTINGS_HTML.includes("导入失败："), "import shows immediate + failure feedback");
+    ok(SETTINGS_HTML.includes("不是完整的 JSON"), "import parse error is friendly Chinese");
+  }
+  // --- alert messages carry panel-title prefix ---
+  {
+    const sentBodies = [];
+    const capFetch = async (url, init) => { sentBodies.push(String(init?.body || "")); return new Response("ok"); };
+    const st = { site_title: "Boss j的服务器", alerts: JSON.stringify({ enabled: true, telegram: { bot_token: "t", chat_id: "1" }, webhook_url: "https://hook.example/x" }) };
+    await notify(st, "🔴 离线告警：DD 已离线", capFetch);
+    ok(sentBodies.length === 2 && sentBodies.every((b) => decodeURIComponent(b.replace(/\+/g, " ")).includes("[Boss j的服务器]")), "notify prefixes panel title on all channels", sentBodies.join(" | ").slice(0, 200));
+    sentBodies.length = 0;
+    await notify({ ...st, site_title: "另一个面板" }, "测试", capFetch);
+    ok(sentBodies.every((b) => decodeURIComponent(b.replace(/\+/g, " ")).includes("[另一个面板]")), "notify prefix follows settings title");
+    sentBodies.length = 0;
+    await notify(st, "[Boss j的服务器] 已带前缀", capFetch);
+    ok(!decodeURIComponent(sentBodies[0].replace(/\+/g, " ")).includes("[Boss j的服务器] [Boss j的服务器]"), "notify does not double-prefix");
+  }
+  // --- appearance: bg color save/apply/persist, wins over dark mode ---
+  {
+    const env13 = makeEnv();
+    const { auth: auth13 } = await setupAdmin(env13, "First!Pass1");
+    const home0 = await req(env13, "/", { headers: auth13 });
+    ok(!home0.text.includes('<body style="background:'), "no inline bg before user sets color (dark mode intact)");
+    const save = await req(env13, "/api/settings/appearance", { method: "POST", headers: auth13, body: { site_title: "Boss j的服务器", bg_color: "#ffcc00" } });
+    eq(save.status, 200, "appearance save ok");
+    const home1 = await req(env13, "/", { headers: auth13 });
+    ok(home1.text.includes("background: #ffcc00") && home1.text.includes('<body style="background:#ffcc00">'), "home body uses saved bg (inline, beats dark rule)");
+    const set1 = await req(env13, "/settings", { headers: auth13 });
+    ok(set1.text.includes('<body style="background:#ffcc00">'), "settings body uses saved bg");
+    const api13 = await req(env13, "/api/settings", { headers: auth13 });
+    eq(api13.json.bg_color, "#ffcc00", "bg color persists after reload");
+    ok(SETTINGS_HTML.includes("appearance_msg") && SETTINGS_HTML.includes("document.body.style.background=this.value"), "appearance live preview + local feedback");
+    const badColor = await req(env13, "/api/settings/appearance", { method: "POST", headers: auth13, body: { bg_color: "red" } });
+    eq(badColor.status, 400, "invalid bg color rejected");
+  }
+  // --- save feedback toast + password-change session continuity ---
+  {
+    ok(SETTINGS_HTML.includes('id="toast"') && SETTINGS_HTML.includes("toast.className=\"show\""), "settings toast feedback element + show logic");
+    for (const fn of ["createServer", "saveServer", "rotateToken", "deleteServer", "saveAlerts", "testAlerts", "saveAppearance", "savePassword", "exportBackup", "importBackup", "approvePair", "rejectPair"]) {
+      ok(SETTINGS_HTML.includes("function " + fn) || SETTINGS_HTML.includes("async function " + fn), "settings action present: " + fn);
+    }
+    const env14 = makeEnv();
+    const { auth: auth14 } = await setupAdmin(env14, "First!Pass1");
+    const pw = await req(env14, "/api/settings/password", { method: "POST", headers: auth14, body: { username: "admin", current_password: "First!Pass1", new_password: "Second!Pass2" } });
+    eq(pw.status, 200, "password change ok");
+    const pwCookie = (pw.headers.get("Set-Cookie") || "").split(";")[0];
+    ok(pwCookie.startsWith("vps_session="), "password change re-issues session cookie");
+    const still = await req(env14, "/api/settings", { headers: { Cookie: pwCookie } });
+    eq(still.status, 200, "session survives password change (no silent kick to login)");
+    const kicked = await req(env14, "/api/settings", { headers: auth14 });
+    eq(kicked.status, 401, "old session cookie dead after password change");
+    const noChan = await req(env14, "/api/settings/alerts/test", { method: "POST", headers: { Cookie: pwCookie }, body: {} });
+    eq(noChan.status, 400, "alert test with no channels is an error, not fake success");
+    ok(String(noChan.json.error || "").includes("还没配置"), "alert test no-channel error text");
+  }
+  // --- export filename: vps-panel-cf-YYYYMMDD-HHmmss.json (Beijing) ---
+  {
+    ok(SETTINGS_HTML.includes('"vps-panel-cf-"') && SETTINGS_HTML.includes("Date.now()+8*3600*1000"), "export filename uses Beijing timestamp");
+    ok(!SETTINGS_HTML.includes("vps-panel-cf-backup.json"), "old fixed export filename gone");
+    // execute the filename expression extracted from the page script
+    const m = SETTINGS_HTML.match(/var bj=new Date\(Date\.now\(\)\+8\*3600\*1000\)[\s\S]*?var fname=([^;]+);/);
+    ok(!!m, "export filename expression found");
+    if (m) {
+      const fixed = new Date(Date.UTC(2026, 11, 18, 15, 38, 5)); // 23:38:05 Beijing
+      const fname = new Function("Date", "var bj=new Date(Date.now()+8*3600*1000),p2=function(n){return String(n).padStart(2,\"0\");};return " + m[1] + ";")(
+        class extends Date { static now() { return fixed.getTime(); } });
+      eq(fname, "vps-panel-cf-20261218-233805.json", "export filename format vps-panel-cf-YYYYMMDD-HHmmss.json");
+    }
   }
   // --- embedded page scripts must parse as browser JS (escaping regression) ---
   {

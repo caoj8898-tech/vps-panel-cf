@@ -1,4 +1,6 @@
-# Vps Panel CF 版 —— 跑在 Cloudflare 上的服务器监控面板
+# Vps Panel CF 版 v20261218.2 —— 跑在 Cloudflare 上的服务器监控面板
+
+本版修复：大备份分批导入中途失败（导入换了用户名后登录失效）、保存设置没提示（加底部浮动提示）、背景颜色选色立刻预览保存立刻生效、告警消息带面板标题前缀、导出文件名带日期时间、改密码不再被踢回登录页。
 
 这是 vps-panel 的 Cloudflare 版：面板跑在 Cloudflare Workers + D1 数据库上，不再需要一台面板机常开，也不用隧道。被监控服务器上的 Agent 不用改，只改面板地址（PANEL_URL）。Agent 自动更新和旧版一样：面板在上报回包里告诉 Agent 有新版，Agent 自己凭 Token 下载、校验 SHA-256 和语法后替换重启。
 

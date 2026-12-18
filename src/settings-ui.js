@@ -15,6 +15,9 @@ button{border:0;border-radius:9px;background:#2563eb;color:#fff;font-size:14px;p
 button.ghost{background:#fff;color:#2563eb;border:1px solid #c9d8e6}button.danger{background:#dc2626}
 a{color:#2563eb;text-decoration:none}.backbtn{font-size:20px;font-weight:400;padding:8px 6px 8px 2px;white-space:nowrap}.row{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:8px 0;border-top:1px dashed #edf1f4}
 .msg{font-size:13px;color:#1d9e5f;min-height:18px}.err{color:#d33}
+#toast{position:fixed;left:50%;bottom:calc(28px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(16px);background:rgba(28,32,38,.94);color:#fff;font-size:14px;line-height:1.45;padding:11px 18px;border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.28);opacity:0;pointer-events:none;transition:.25s;z-index:99;max-width:min(88vw,520px);text-align:center}
+#toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+#toast.err{background:rgba(190,30,30,.95)}
 .swstate{color:#8a97a5;font-size:13px;margin-left:auto}.swrow .switch{margin-left:8px}.switch{position:relative;width:51px;height:31px;flex:none;cursor:pointer;touch-action:none;-webkit-tap-highlight-color:transparent}
 .switch.dragging .knob,.switch.dragging .track{transition:none}
 .switch input{opacity:0;width:0;height:0;position:absolute}
@@ -27,8 +30,8 @@ a{color:#2563eb;text-decoration:none}.backbtn{font-size:20px;font-weight:400;pad
 .srv summary{cursor:pointer;font-weight:700}
 small{color:#8a97a5}code{word-break:break-all}
 @media(prefers-color-scheme:dark){body{background:#000;color:#e5e5ea}.card{background:#1c1c1e;border-color:#38383a}input,select,textarea{background:#2c2c2e;border-color:#38383a;color:#fff}label{color:#aeaeb2}button.ghost{background:#1c1c1e}.srv{border-color:#38383a}}
-</style></head><body><div class="wrap">
-<h1><a class="backbtn" href="/">‹ 返回</a> 设置</h1><div class="msg" id="msg"></div>
+</style></head><body__BG_STYLE__><div class="wrap">
+<h1><a class="backbtn" href="/">‹ 返回</a> 设置</h1><div class="msg" id="msg"></div><div id="toast" role="status"></div>
 
 <div class="card"><h2>待绑定的 Agent</h2><div id="pairing">加载中…</div>
 <small>批准时只能绑到已有服务器；没有档案先在下面「新建服务器」建档，再回来批准。</small></div>
@@ -60,8 +63,10 @@ small{color:#8a97a5}code{word-break:break-all}
 
 <div class="card"><h2>外观</h2><div class="grid">
 <div><label>面板标题</label><input id="s_title"></div>
-<div><label>背景颜色（如 #eef1f4）</label><input id="s_bg" type="color"></div></div>
-<button onclick="saveAppearance()">保存外观</button></div>
+<div><label>背景颜色（如 #eef1f4）</label><input id="s_bg" type="color" oninput="document.body.style.background=this.value"></div></div>
+<button onclick="saveAppearance()">保存外观</button>
+<div class="msg" id="appearance_msg"></div>
+<small>选颜色时本页立刻预览，保存后首页/详情/对比都用这个背景，深色模式下也生效。</small></div>
 
 <div class="card"><h2>登录账号</h2><div class="grid">
 <div><label>用户名</label><input id="p_user"></div>
@@ -73,12 +78,19 @@ small{color:#8a97a5}code{word-break:break-all}
 <button class="ghost" onclick="exportBackup()">导出备份 JSON</button>
 <label>导入（粘贴备份 JSON，或旧面板 config.json 内容；导入会覆盖服务器与设置）</label>
 <textarea id="import_text" rows="6" placeholder="粘贴 JSON"></textarea>
-<button onclick="importBackup()">导入</button>
+<button id="import_btn" onclick="importBackup()">导入</button>
+<div class="msg" id="import_msg"></div>
 <small>备份含服务器、历史、SLA、事件和告警状态；再大也会自动分页导出、分批导入。备份里含服务器 Token 和推送密钥，别发给别人。</small></div>
 </div>
 <script>
 var DATA=null;
-function msg(t,err){var m=document.getElementById("msg");m.textContent=t;m.className="msg"+(err?" err":"");}
+var toastTimer=null;
+function msg(t,err){var m=document.getElementById("msg");m.textContent=t;m.className="msg"+(err?" err":"");
+ // Toast at screen bottom: the top msg line is off-screen when saving from
+ // lower cards, which looked like "click save, nothing happens".
+ var toast=document.getElementById("toast");
+ if(toast&&t){toast.textContent=(err?"✕ ":"✓ ")+t;toast.className="show"+(err?" err":"");
+  clearTimeout(toastTimer);toastTimer=setTimeout(function(){toast.className="";},err?5000:3200);}}
 function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}
 async function api(path,opt){var r=await fetch(path,opt||{});var d=await r.json().catch(function(){return{};});if(!r.ok)throw new Error(d.error||("请求失败 "+r.status));return d;}
 function post(path,body){return api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});}
@@ -144,8 +156,8 @@ async function saveServer(id){try{var body={name:v("f_name_"+id),country:v("f_co
 async function rotateToken(id){if(!confirm("换 Token 后旧 Token 立即失效，Agent 要重新绑定或改配置。确定？"))return;try{await api("/api/settings/servers/"+encodeURIComponent(id),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({rotate_token:true})});msg("Token 已更换");load();}catch(e){msg(e.message,1);}}
 async function deleteServer(id){if(!confirm("删除服务器 "+id+"？它的历史数据也会删。"))return;try{await api("/api/settings/servers/"+encodeURIComponent(id),{method:"DELETE"});msg("已删除 "+id);load();}catch(e){msg(e.message,1);}}
 async function saveAlerts(){try{await post("/api/settings/alerts",{enabled:c("a_enabled"),offline_minutes:Number(v("a_offline")||5),traffic_thresholds:v("a_thresholds").split(",").map(function(x){return Number(x.trim());}).filter(function(x){return x>0;}),telegram:{bot_token:v("a_tg_token").trim(),chat_id:v("a_tg_chat").trim()},serverchan_sendkey:v("a_sckey").trim(),webhook_url:v("a_webhook").trim()});msg("告警设置已保存");}catch(e){msg(e.message,1);}}
-async function testAlerts(){try{var d=await post("/api/settings/alerts/test",{});msg("测试推送已发送："+(d.channels.join("、")||"没有配置任何通道"));}catch(e){msg(e.message,1);}}
-async function saveAppearance(){try{await post("/api/settings/appearance",{site_title:v("s_title"),bg_color:v("s_bg")});msg("外观已保存，刷新首页看效果");}catch(e){msg(e.message,1);}}
+async function testAlerts(){try{msg("正在发送测试推送…");var d=await post("/api/settings/alerts/test",{});if(d.error)throw new Error(d.error);msg("测试推送已发送："+(d.channels.join("、")||"没有配置任何通道"));}catch(e){msg("测试推送失败："+e.message,1);}}
+async function saveAppearance(){try{await post("/api/settings/appearance",{site_title:v("s_title"),bg_color:v("s_bg")});document.body.style.background=v("s_bg");var m=document.getElementById("appearance_msg");if(m){m.textContent="外观已保存，背景已生效";m.className="msg";}msg("外观已保存，背景已生效");}catch(e){var m2=document.getElementById("appearance_msg");if(m2){m2.textContent="保存失败："+e.message;m2.className="msg err";}msg(e.message,1);}}
 async function savePassword(){try{await post("/api/settings/password",{username:v("p_user"),current_password:v("p_cur"),new_password:v("p_new")});msg("登录账号已修改，下次登录用新密码");}catch(e){msg(e.message,1);}}
 async function exportBackup(){
  try{
@@ -163,13 +175,25 @@ async function exportBackup(){
   delete out.history_total;delete out.history_offset;delete out.history_next_offset;
   delete out.reports_total;delete out.reports_offset;delete out.reports_next_offset;
   var blob=new Blob([JSON.stringify(out,null,2)],{type:"application/json"});
-  var a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="vps-panel-cf-backup.json";a.click();
+  var bj=new Date(Date.now()+8*3600*1000),p2=function(n){return String(n).padStart(2,"0");};
+  var fname="vps-panel-cf-"+bj.getUTCFullYear()+p2(bj.getUTCMonth()+1)+p2(bj.getUTCDate())+"-"+p2(bj.getUTCHours())+p2(bj.getUTCMinutes())+p2(bj.getUTCSeconds())+".json";
+  var a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=fname;a.click();
   msg("导出完成：历史 "+hist.length+" 行，SLA 记录 "+reps.length+" 行");
  }catch(e){msg(e.message,1);}
 }
+function imsg(t,err){var m=document.getElementById("import_msg");if(m){m.textContent=t;m.className="msg"+(err?" err":"");}msg(t,err);}
 async function importBackup(){
+ var btn=document.getElementById("import_btn");
+ if(btn&&btn.disabled)return;
+ if(btn)btn.disabled=true;
  try{
-  var data=JSON.parse(v("import_text"));
+  imsg("正在导入，请稍等…");
+  await new Promise(function(r){setTimeout(r,30);}); // let the status paint before parsing a big paste
+  var raw=v("import_text").trim();
+  if(!raw)throw new Error("导入框是空的，先把备份 JSON 粘贴进来");
+  var data;
+  try{data=JSON.parse(raw);}catch(e){throw new Error("粘贴的内容不是完整的 JSON（可能没复制全），请重新全选复制再粘贴");}
+  if(!data||typeof data!=="object"||Array.isArray(data))throw new Error("导入内容格式不对（应为 JSON 对象）");
   var size=new Blob([JSON.stringify(data)]).size;
   var d;
   if(size<=900000){
@@ -179,15 +203,16 @@ async function importBackup(){
    // history and SLA reports in <1MB chunks. Each chunk is one transaction.
    var hist=data.history||[],reps=data.reports||[];
    var base=Object.assign({},data,{history:undefined,reports:undefined,replace_aux:true});
-   msg("备份较大，正在分批导入…");
+   imsg("备份较大，正在分批导入…");
    d=await post("/api/settings/import",base);
    var i;
-   for(i=0;i<hist.length;i+=500){await post("/api/settings/import",{chunk:true,history:hist.slice(i,i+500)});msg("正在导入历史 "+Math.min(i+500,hist.length)+"/"+hist.length+" 行");}
-   for(i=0;i<reps.length;i+=500){await post("/api/settings/import",{chunk:true,reports:reps.slice(i,i+500)});msg("正在导入 SLA 记录 "+Math.min(i+500,reps.length)+"/"+reps.length+" 行");}
+   for(i=0;i<hist.length;i+=500){await post("/api/settings/import",{chunk:true,history:hist.slice(i,i+500)});imsg("正在导入历史 "+Math.min(i+500,hist.length)+"/"+hist.length+" 行");}
+   for(i=0;i<reps.length;i+=500){await post("/api/settings/import",{chunk:true,reports:reps.slice(i,i+500)});imsg("正在导入 SLA 记录 "+Math.min(i+500,reps.length)+"/"+reps.length+" 行");}
   }
-  msg("导入完成：服务器 "+d.servers+" 台"+(d.must_reset_password?"；旧密码无法迁移，请用 /setup 重设密码":""));
-  load();
- }catch(e){msg(e.message,1);}
+  imsg("导入完成：服务器 "+d.servers+" 台"+(d.must_reset_password?"；旧密码无法迁移，请打开 /setup 用设置口令重设密码":""));
+  load().catch(function(){});
+ }catch(e){imsg("导入失败："+e.message,1);}
+ if(btn)btn.disabled=false;
 }
 // Apple-style switch: drag the knob (pointer capture, follows finger),
 // release past halfway settles on/off; a plain tap toggles. The 开启/关闭
