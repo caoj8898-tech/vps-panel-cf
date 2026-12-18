@@ -16,6 +16,8 @@
 import { DASHBOARD_HTML, LOGIN_HTML } from "./ui.js";
 import { SETTINGS_HTML, SETUP_HTML } from "./settings-ui.js";
 import { AGENT_SH } from "./agent-sh.js";
+import { VERSION } from "./version.js";
+export { VERSION };
 
 export const SERVER_COLORS = ["#3a7cc0", "#e67e22", "#1d9e5f", "#9b59b6", "#d94f4f", "#16a085", "#b8860b", "#5d6d7e"];
 export const HIST_RANGES = { "24h": [24 * 3600, 60], "7d": [7 * 24 * 3600, 600], "30d": [30 * 24 * 3600, 3600] };
@@ -383,7 +385,8 @@ function needsSetup(settings) {
   return !settings.dashboard_password || String(settings.dashboard_password).startsWith("scrypt$") || settings.must_reset_password === "1";
 }
 function pageWithTitle(tpl, settings, extra = {}) {
-  let out = tpl.replaceAll("__SITE_TITLE__", escHtml(settings.site_title || "Boss j的服务器"))
+  let out = tpl.replaceAll("__VERSION__", VERSION)
+    .replaceAll("__SITE_TITLE__", escHtml(settings.site_title || "Boss j的服务器"))
     .replaceAll("__BG_COLOR__", validColor(settings.bg_color) ? settings.bg_color : "#eef1f4")
     // Explicitly-set background wins even in dark mode (inline style beats
     // the prefers-color-scheme rule); unset keeps the old dark-mode black.

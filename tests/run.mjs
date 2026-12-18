@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, VERSION } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -570,6 +570,19 @@ async function main() {
     ok(SETTINGS_HTML.includes('id="import_msg"') && SETTINGS_HTML.includes('id="import_btn"'), "import status element next to button");
     ok(SETTINGS_HTML.includes("正在导入，请稍等") && SETTINGS_HTML.includes("导入失败："), "import shows immediate + failure feedback");
     ok(SETTINGS_HTML.includes("不是完整的 JSON"), "import parse error is friendly Chinese");
+    ok(SETTINGS_HTML.includes('id="import_file"') && SETTINGS_HTML.includes('type="file"') && SETTINGS_HTML.includes('accept=".json,application/json"'), "settings has .json file picker for import");
+    ok(SETTINGS_HTML.includes("选取文件导入") && SETTINGS_HTML.includes("async function importFile") && SETTINGS_HTML.includes("file.text()"), "file import reads selected file");
+    ok(SETTINGS_HTML.includes("await importBackup(raw,file.name)"), "file import reuses chunked import flow");
+    ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
+    eq(VERSION, "v20261218.4", "single VERSION constant is v20261218.4");
+    ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
+    ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
+    const envVer = makeEnv();
+    const { auth: authVer } = await setupAdmin(envVer, "VerPass1!");
+    const homeVer = await req(envVer, "/", { headers: authVer });
+    const settingsVer = await req(envVer, "/settings", { headers: authVer });
+    ok(homeVer.text.includes("Vps Panel CF " + VERSION) && !homeVer.text.includes("__VERSION__"), "rendered home footer shows version");
+    ok(settingsVer.text.includes("Vps Panel CF " + VERSION) && !settingsVer.text.includes("__VERSION__"), "rendered settings footer shows version");
   }
   // --- alert messages carry panel-title prefix ---
   {

@@ -1,6 +1,6 @@
-# Vps Panel CF 版 v20261218.3 —— 跑在 Cloudflare 上的服务器监控面板
+# Vps Panel CF 版 v20261218.4 —— 跑在 Cloudflare 上的服务器监控面板
 
-本版修复：推送 GitHub 自动部署接通。仓库里的 wrangler.toml 只有占位符数据库 ID 和注释掉的假域名，自动部署时从仓库 Secrets 临时注入真实数据库 ID 和面板域名再建表、部署，真实值不进仓库；缺 Secret 时明确报错停下。
+本版改动：设置页导入新增「选取文件导入」，直接选备份 JSON 文件即可，不用再打开文件全选复制粘贴；粘贴导入保留，两种方式走同一套分批导入和进度提示。首页和设置页最下面显示版本号，推送后刷新页面就能确认自动更新有没有生效。
 
 这是 vps-panel 的 Cloudflare 版：面板跑在 Cloudflare Workers + D1 数据库上，不再需要一台面板机常开，也不用隧道。被监控服务器上的 Agent 不用改，只改面板地址（PANEL_URL）。Agent 自动更新和旧版一样：面板在上报回包里告诉 Agent 有新版，Agent 自己凭 Token 下载、校验 SHA-256 和语法后替换重启。
 
@@ -63,7 +63,7 @@ PANEL_URL=https://panel.example.com PANEL_USER=admin PANEL_PASS='你的密码' \
   node scripts/import-from-panel.mjs /path/to/config.json [history.json]
 ```
 
-history.json 怎么从旧面板导出，脚本开头注释里有现成命令。也可以在设置页粘贴旧 config.json 或本面板的备份 JSON 导入，内容超过 1MB 时设置页会自动分批。
+history.json 怎么从旧面板导出，脚本开头注释里有现成命令。也可以在设置页点「选取文件导入」选旧 config.json 或本面板的备份 JSON 文件导入，或者粘贴内容导入，内容超过 1MB 时设置页会自动分批。
 
 两个要注意的：
 

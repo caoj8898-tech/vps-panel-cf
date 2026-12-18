@@ -76,11 +76,14 @@ small{color:#8a97a5}code{word-break:break-all}
 
 <div class="card"><h2>备份导出 / 导入</h2>
 <button class="ghost" onclick="exportBackup()">导出备份 JSON</button>
-<label>导入（粘贴备份 JSON，或旧面板 config.json 内容；导入会覆盖服务器与设置）</label>
-<textarea id="import_text" rows="6" placeholder="粘贴 JSON"></textarea>
-<button id="import_btn" onclick="importBackup()">导入</button>
+<label>导入（选取备份 JSON 文件，或粘贴备份 JSON / 旧面板 config.json 内容；导入会覆盖服务器与设置）</label>
+<input id="import_file" type="file" accept=".json,application/json" style="display:none" onchange="importFile(this)">
+<button id="import_file_btn" class="ghost" onclick="document.getElementById('import_file').click()">选取文件导入</button>
+<textarea id="import_text" rows="6" placeholder="或把 JSON 内容粘贴到这里"></textarea>
+<button id="import_btn" onclick="importBackup()">粘贴导入</button>
 <div class="msg" id="import_msg"></div>
 <small>备份含服务器、历史、SLA、事件和告警状态；再大也会自动分页导出、分批导入。备份里含服务器 Token 和推送密钥，别发给别人。</small></div>
+<div class="version-footer" style="text-align:center;color:#8a97a5;font-size:12px;padding:4px 0 10px">Vps Panel CF __VERSION__</div>
 </div>
 <script>
 var DATA=null;
@@ -182,17 +185,35 @@ async function exportBackup(){
  }catch(e){msg(e.message,1);}
 }
 function imsg(t,err){var m=document.getElementById("import_msg");if(m){m.textContent=t;m.className="msg"+(err?" err":"");}msg(t,err);}
-async function importBackup(){
- var btn=document.getElementById("import_btn");
+async function importFile(input){
+ var file=input&&input.files&&input.files[0];
+ if(!file)return;
+ try{
+  imsg("正在读取文件 "+file.name+" …");
+  var raw;
+  if(file.text)raw=await file.text();
+  else raw=await new Promise(function(resolve,reject){
+   var reader=new FileReader();
+   reader.onload=function(){resolve(String(reader.result||""));};
+   reader.onerror=function(){reject(new Error("文件读取失败，请重新选取"));};
+   reader.readAsText(file);
+  });
+  await importBackup(raw,file.name);
+ }catch(e){imsg("导入失败："+e.message,1);}
+ if(input)input.value=""; // allow picking the same file again
+}
+async function importBackup(rawOverride,sourceName){
+ var btn=document.getElementById("import_btn"),fileBtn=document.getElementById("import_file_btn");
  if(btn&&btn.disabled)return;
  if(btn)btn.disabled=true;
+ if(fileBtn)fileBtn.disabled=true;
  try{
-  imsg("正在导入，请稍等…");
-  await new Promise(function(r){setTimeout(r,30);}); // let the status paint before parsing a big paste
-  var raw=v("import_text").trim();
-  if(!raw)throw new Error("导入框是空的，先把备份 JSON 粘贴进来");
+  imsg(sourceName?("正在导入文件 "+sourceName+"，请稍等…"):"正在导入，请稍等…");
+  await new Promise(function(r){setTimeout(r,30);}); // let the status paint before parsing a big paste/file
+  var raw=(rawOverride==null?v("import_text"):String(rawOverride)).trim();
+  if(!raw)throw new Error(sourceName?"选取的文件是空的":"导入框是空的，先选取文件或把备份 JSON 粘贴进来");
   var data;
-  try{data=JSON.parse(raw);}catch(e){throw new Error("粘贴的内容不是完整的 JSON（可能没复制全），请重新全选复制再粘贴");}
+  try{data=JSON.parse(raw);}catch(e){throw new Error(sourceName?"选取的文件不是完整的 JSON，请确认选的是备份文件":"粘贴的内容不是完整的 JSON（可能没复制全），请重新全选复制再粘贴");}
   if(!data||typeof data!=="object"||Array.isArray(data))throw new Error("导入内容格式不对（应为 JSON 对象）");
   var size=new Blob([JSON.stringify(data)]).size;
   var d;
@@ -213,6 +234,7 @@ async function importBackup(){
   load().catch(function(){});
  }catch(e){imsg("导入失败："+e.message,1);}
  if(btn)btn.disabled=false;
+ if(fileBtn)fileBtn.disabled=false;
 }
 // Apple-style switch: drag the knob (pointer capture, follows finger),
 // release past halfway settles on/off; a plain tap toggles. The 开启/关闭
