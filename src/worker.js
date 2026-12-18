@@ -1243,7 +1243,6 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
       icons: [
         { src: "/icon-192.png?v=" + VERSION, sizes: "192x192", type: "image/png", purpose: "any" },
         { src: "/icon-512.png?v=" + VERSION, sizes: "512x512", type: "image/png", purpose: "any" },
-        { src: "/icon-512.png?v=" + VERSION, sizes: "512x512", type: "image/png", purpose: "maskable" },
       ],
     };
     return new Response(method === "HEAD" ? null : JSON.stringify(manifest), {

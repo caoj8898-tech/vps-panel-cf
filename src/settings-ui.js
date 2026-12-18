@@ -7,12 +7,13 @@ export const SETTINGS_HTML = `<!DOCTYPE html>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="__SITE_TITLE__">
+<meta name="application-name" content="__SITE_TITLE__">
 <meta name="theme-color" content="#eef1f4">
-<link rel="manifest" href="/manifest.webmanifest">
+<link rel="manifest" href="/manifest.webmanifest?v=__VERSION__">
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=__VERSION__">
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=__VERSION__">
 <link rel="icon" href="/favicon.ico?v=__VERSION__">
-<title>设置 - __SITE_TITLE__</title>
+<title>__SITE_TITLE__</title>
 <style>
 *{box-sizing:border-box}body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:__BG_COLOR__;color:#2b3440;margin:0;padding:18px}
 .wrap{max-width:980px;margin:0 auto}h1{font-size:18px}h2{font-size:15px;margin:0 0 10px}
@@ -418,12 +419,13 @@ export const SETUP_HTML = `<!DOCTYPE html>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="__SITE_TITLE__">
+<meta name="application-name" content="__SITE_TITLE__">
 <meta name="theme-color" content="#eef1f4">
-<link rel="manifest" href="/manifest.webmanifest">
+<link rel="manifest" href="/manifest.webmanifest?v=__VERSION__">
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=__VERSION__">
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=__VERSION__">
 <link rel="icon" href="/favicon.ico?v=__VERSION__">
-<title>首次设置 - __SITE_TITLE__</title>
+<title>__SITE_TITLE__</title>
 <style>body{font-family:-apple-system,system-ui,sans-serif;background:#eef1f4;margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh}
 .card{background:#fff;border-radius:14px;padding:28px 24px;width:min(340px,88vw);box-shadow:0 4px 24px rgba(0,0,0,.08)}
 h1{font-size:19px;margin:0 0 8px;text-align:center}label{display:block;font-size:13px;color:#666;margin:12px 0 6px}

@@ -596,7 +596,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("await importBackup(raw,file.name)"), "file import reuses chunked import flow");
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
-    eq(VERSION, "v20261218.8", "single VERSION constant is v20261218.8");
+    eq(VERSION, "v20261218.10", "single VERSION constant is v20261218.10");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -778,8 +778,8 @@ async function main() {
     const apple = await handleFetch(new Request("https://vpspanel.example/apple-touch-icon.png"), envPwa, fetch, T0);
     const appleBuf = Buffer.from(await apple.arrayBuffer());
     eq(createHash("sha256").update(appleBuf).digest("hex"),
-      "f9cab8de399df8214d4afa3193dc557d7505fd9b99a26f5bc3c29a48507830f2",
-      "apple-touch-icon is exact old panel ICON_PNG bytes");
+      "f6227586e98a22c84311ea986bb3518aa3971191f40bd25681a954cbb92e00d5",
+      "apple-touch-icon is old art with opaque light bg baked full-square (no black corners)");
     const { auth: authPwa } = await setupAdmin(envPwa, "PwaPass1!");
     await req(envPwa, "/api/settings/appearance", { method: "POST", headers: authPwa, body: { site_title: "自定义面板名", bg_color: "#eef1f4" } });
     const manCustom = await req(envPwa, "/manifest.webmanifest");
@@ -789,12 +789,27 @@ async function main() {
       const page = await req(envPwa, path, { headers });
       ok(page.text.includes('name="apple-mobile-web-app-title" content="自定义面板名"'),
         path + " apple-mobile-web-app-title follows custom site_title");
+      ok(page.text.includes("<title>自定义面板名</title>")
+        && page.text.includes('name="application-name" content="自定义面板名"')
+        && page.text.includes("/manifest.webmanifest?v="),
+        path + " title/application-name exactly site_title (iOS home-screen name), manifest cache-busted");
+      ok(!page.text.slice(0, page.text.indexOf("</head>")).includes("Vps Panel"),
+        path + " head has no generic Vps Panel name");
     }
-    ok(man.json && man.json.display === "standalone" && man.json.start_url === "/" && man.json.icons.length === 3
-      && man.json.icons.some((i) => i.sizes === "512x512" && i.purpose === "maskable")
-      && man.json.icons.some((i) => i.sizes === "192x192"), "manifest valid standalone + 192/512/maskable icons");
+    {
+      const envFresh = makeEnv();
+      for (const path of ["/login", "/setup"]) {
+        const page = await req(envFresh, path);
+        ok(page.text.includes("<title>Boss j的服务器</title>")
+          && page.text.includes('name="apple-mobile-web-app-title" content="Boss j的服务器"'),
+          path + " default title/apple title is Boss j的服务器");
+      }
+    }
+    ok(man.json && man.json.display === "standalone" && man.json.start_url === "/" && man.json.icons.length === 2
+      && man.json.icons.every((i) => i.purpose === "any")
+      && man.json.icons.some((i) => i.sizes === "192x192"), "manifest valid standalone + 192/512 any-purpose icons (no maskable shrink)");
     for (const [name, html] of [["dashboard", DASHBOARD_HTML], ["login", LOGIN_HTML], ["settings", SETTINGS_HTML], ["setup", SETUP_HTML]]) {
-      ok(html.includes('rel="manifest"') && html.includes("/manifest.webmanifest")
+      ok(html.includes('rel="manifest"') && html.includes("/manifest.webmanifest?v=__VERSION__")
         && html.includes("apple-touch-icon") && html.includes("/apple-touch-icon.png?v=__VERSION__")
         && html.includes("/favicon.ico?v=__VERSION__"), name + " head has manifest + apple-touch-icon + favicon");
     }
