@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
 import { SETTINGS_HTML, SETUP_HTML } from "../src/settings-ui.js";
-import { beijingThemeName, THEME_CSS } from "../src/theme.js";
+import { beijingThemeName, THEME_CSS, themeSnippet } from "../src/theme.js";
 
 let pass = 0, fail = 0;
 function ok(cond, name, extra = "") {
@@ -859,6 +859,11 @@ async function main() {
     }
     const loginT = await req(envT, "/login");
     ok(loginT.text.includes("data-theme"), "login page themed too");
+    const snip = themeSnippet("#eef1f4");
+    ok(snip.includes("panel-theme-manual") && snip.includes("__setManualTheme") && snip.includes("nextBoundary"), "manual theme override stored until next 07/18 boundary");
+    ok(snip.includes("manual()||sched()"), "schedule overrides expired manual choice");
+    const setT = await req(envT, "/settings", { headers: authT });
+    ok(setT.text.includes('id="theme_dark"') && setT.text.includes("深色模式") && setT.text.includes("手动切换只是临时的"), "settings has Apple dark-mode switch with temporary note");
   }
 console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

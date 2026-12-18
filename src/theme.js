@@ -184,11 +184,23 @@ html[data-theme="dark"] .err{color:#ff8a80 !important}
 html[data-theme="dark"] .tip{color:#8e8e93 !important}
 `;
 export function themeSnippet(bgColor) {
+  // Manual override (settings 深色模式 switch) is temporary: stored with an
+  // expiry at the next 07:00/18:00 Beijing boundary, when the schedule
+  // takes over again automatically.
   return "<style>:root{--panel-bg:" + bgColor + "}" + THEME_CSS + "</style>" +
-    "<script>(function(){function apply(){var h=new Date(Date.now()+288e5).getUTCHours();" +
-    "var t=(h>=7&&h<18)?'light':'dark';var el=document.documentElement;" +
+    "<script>(function(){var KEY='panel-theme-manual';" +
+    "function sched(){var h=new Date(Date.now()+288e5).getUTCHours();return (h>=7&&h<18)?'light':'dark';}" +
+    "function nextBoundary(){var bj=new Date(Date.now()+288e5);var y=bj.getUTCFullYear(),mo=bj.getUTCMonth(),d=bj.getUTCDate(),h=bj.getUTCHours();" +
+    "var t=h<7?Date.UTC(y,mo,d,7):h<18?Date.UTC(y,mo,d,18):Date.UTC(y,mo,d+1,7);return t-288e5;}" +
+    "function manual(){try{var v=JSON.parse(localStorage.getItem(KEY)||'null');" +
+    "if(v&&(v.t==='light'||v.t==='dark')&&Date.now()<v.until)return v.t;" +
+    "if(v)localStorage.removeItem(KEY);}catch(e){}return null;}" +
+    "function apply(){var t=manual()||sched();var el=document.documentElement;" +
     "if(el.getAttribute('data-theme')!==t){el.setAttribute('data-theme',t);" +
     "var m=document.querySelector('meta[name=theme-color]');" +
-    "if(m)m.setAttribute('content',t==='dark'?'#000000':'" + bgColor + "');}}" +
+    "if(m)m.setAttribute('content',t==='dark'?'#000000':'" + bgColor + "');}" +
+    "var sw=document.getElementById('theme_dark');if(sw)sw.checked=(t==='dark');" +
+    "var st=document.getElementById('st_theme_dark');if(st)st.textContent=(t==='dark'?'开启':'关闭');}" +
+    "window.__setManualTheme=function(t){try{localStorage.setItem(KEY,JSON.stringify({t:t,until:nextBoundary()}));}catch(e){}apply();};" +
     "apply();setInterval(apply,30000);})();</" + "script>";
 }
