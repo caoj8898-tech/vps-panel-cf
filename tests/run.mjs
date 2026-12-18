@@ -106,6 +106,7 @@ async function main() {
     ok(home.text.includes("15000") && home.text.includes("visibilityState"), "dashboard 15s visible-only polling");
     const settingsPage = await req(env, "/settings", { headers: auth });
     ok(settingsPage.text.includes("待绑定的 Agent") && settingsPage.text.includes("#30d158"), "settings page + apple switch");
+    ok(settingsPage.text.indexOf("<h2>外观</h2>") > -1 && settingsPage.text.indexOf("<h2>外观</h2>") < settingsPage.text.indexOf("<h2>告警推送</h2>"), "settings appearance above alerts");
     // CSRF same-origin
     const csrf = await req(env, "/api/order", { method: "POST", headers: { ...auth, Origin: "https://evil.example" }, body: { order: [] } });
     eq(csrf.status, 403, "cross-origin write rejected");

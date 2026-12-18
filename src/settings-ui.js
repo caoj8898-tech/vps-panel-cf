@@ -68,6 +68,13 @@ small{color:#8a97a5}code{word-break:break-all}
 </div>
 <small>排序：在首页点「排序」拖动卡片即可，松手自动保存。</small></div>
 
+<div class="card"><h2>外观</h2><div class="grid">
+<div><label>面板标题</label><input id="s_title"></div>
+<div class="swrow"><span>深色模式</span><span class="swstate" id="st_theme_dark">关闭</span><label class="switch"><input type="checkbox" id="theme_dark" onchange="window.__setManualTheme&&window.__setManualTheme(this.checked?\'dark\':\'light\')"><span class="track"></span><span class="knob"></span></label></div><small>手动切换只是临时的，到了早上 7 点 / 晚上 6 点会自动按时间切换。</small><div><label>背景颜色（如 #eef1f4）</label><input id="s_bg" type="color" oninput="previewBg(this.value)"></div></div>
+<button onclick="saveAppearance()">保存外观</button>
+<div class="msg" id="appearance_msg"></div>
+<small>选颜色时本页立刻预览，保存后白天（北京时间 07:00-18:00）首页/详情/对比都用这个背景；夜间 18:00-07:00 自动整页深色，不用手动切。</small></div>
+
 <div class="card"><h2>告警推送</h2>
 <div class="swrow"><span>开启告警</span><span class="swstate" id="st_a_enabled">开启</span><label class="switch"><input type="checkbox" id="a_enabled" checked onchange="document.getElementById('st_a_enabled').textContent=this.checked?'开启':'关闭'"><span class="track"></span><span class="knob"></span></label></div>
 <div class="grid">
@@ -78,13 +85,6 @@ small{color:#8a97a5}code{word-break:break-all}
 <div><label>Server酱 SendKey</label><input id="a_sckey" autocomplete="off"></div>
 <div><label>通用 Webhook 地址</label><input id="a_webhook" placeholder="https://…"></div>
 </div><button onclick="saveAlerts()">保存告警设置</button><button class="ghost" onclick="testAlerts()">发送测试推送</button></div>
-
-<div class="card"><h2>外观</h2><div class="grid">
-<div><label>面板标题</label><input id="s_title"></div>
-<div class="swrow"><span>深色模式</span><span class="swstate" id="st_theme_dark">关闭</span><label class="switch"><input type="checkbox" id="theme_dark" onchange="window.__setManualTheme&&window.__setManualTheme(this.checked?\'dark\':\'light\')"><span class="track"></span><span class="knob"></span></label></div><small>手动切换只是临时的，到了早上 7 点 / 晚上 6 点会自动按时间切换。</small><div><label>背景颜色（如 #eef1f4）</label><input id="s_bg" type="color" oninput="previewBg(this.value)"></div></div>
-<button onclick="saveAppearance()">保存外观</button>
-<div class="msg" id="appearance_msg"></div>
-<small>选颜色时本页立刻预览，保存后白天（北京时间 07:00-18:00）首页/详情/对比都用这个背景；夜间 18:00-07:00 自动整页深色，不用手动切。</small></div>
 
 <div class="card"><h2>登录账号</h2><div class="grid">
 <div><label>用户名</label><input id="p_user"></div>
