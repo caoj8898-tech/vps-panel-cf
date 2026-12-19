@@ -601,7 +601,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261219.3", "single VERSION constant is v20261219.3");
+    eq(VERSION, "v20261219.4", "single VERSION constant is v20261219.4");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1009,7 +1009,7 @@ async function main() {
   // --- monitor master switch (pause / resume) ---
   {
     ok(SETTINGS_HTML.includes("监控总开关") && SETTINGS_HTML.includes('id="monitor_on"') &&
-       SETTINGS_HTML.includes("已暂停") && SETTINGS_HTML.includes("每小时只探一次"),
+       SETTINGS_HTML.includes("已暂停") && SETTINGS_HTML.includes("每 5 分钟只探一次"),
        "settings quota card top has Apple master switch + paused banner");
     ok(DASHBOARD_HTML.includes("监控已暂停") && DASHBOARD_HTML.includes("恢复监控") &&
        DASHBOARD_HTML.includes("pausedtag") && DASHBOARD_HTML.includes("/api/settings/monitor"),
@@ -1027,7 +1027,7 @@ async function main() {
     const pause = await req(envP, "/api/settings/monitor", { method: "POST", headers: authP, now: T0 + 120, body: { paused: true } });
     eq(pause.json.monitor.paused, true, "pause switch on");
     eq(pause.json.monitor.paused_at, T0 + 120, "paused_at recorded");
-    eq(pause.json.monitor.sleep_sec, 3600, "paused sleep is hourly probe");
+    eq(pause.json.monitor.sleep_sec, 300, "paused sleep is 5-minute probe");
     const setP = await req(envP, "/api/settings", { headers: authP, now: T0 + 120 });
     eq(setP.json.monitor.paused, true, "settings API exposes monitor state");
     const stPaused = await req(envP, "/api/state", { headers: authP, now: T0 + 120 });
@@ -1041,17 +1041,17 @@ async function main() {
     const repPaused = await req(envP, "/api/report", { method: "POST", headers: { "X-Token": tokP }, now: T0 + 180, fetchFn: countingFetch,
       body: agentPayload({ agent_sha: "oldsha", rx_total: 1009000000, tx_total: 2009000000, ip: "198.51.100.7" }) });
     eq(repPaused.json.paused, true, "paused report reply directive");
-    eq(repPaused.json.sleep_sec, 3600, "paused report sleep_sec hourly");
+    eq(repPaused.json.sleep_sec, 300, "paused report sleep_sec 5 minutes");
     eq(repPaused.json.update.agent_url, "/dl/agent.sh", "paused report still offers agent update");
     ok(repPaused.json.throttle && repPaused.json.throttle.mode === "none", "paused report keeps throttle instruction shape");
     const lastTs = envP.DB.db.prepare("SELECT last_ts FROM state WHERE server_id='p1'").get().last_ts;
     eq(lastTs, T0 + 60, "paused report not ingested (last_ts unchanged)");
     eq(fetchCalls, 0, "paused report sends no alerts");
-    // pairing while paused: no row, no alert, hourly probe
+    // pairing while paused: no row, no alert, 5-minute probe
     const pairPaused = await req(envP, "/api/pair", { method: "POST", now: T0 + 180, fetchFn: countingFetch,
       body: { agent_id: "agent-paused-1", hostname: "newbox" } });
     eq(pairPaused.json.status, "paused", "pairing paused status");
-    eq(pairPaused.json.sleep_sec, 3600, "pairing paused sleep hourly");
+    eq(pairPaused.json.sleep_sec, 300, "pairing paused sleep 5 minutes");
     eq(envP.DB.db.prepare("SELECT COUNT(*) AS c FROM pairing").get().c, 0, "no pairing row while paused");
     eq(fetchCalls, 0, "paused pairing sends no alert");
     // cron while paused: no alerts, no calibration, no prune writes

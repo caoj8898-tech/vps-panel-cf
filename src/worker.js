@@ -7,7 +7,7 @@
 //   {"ok":true,"throttle":{"mode":...,"limit_mbps":...,"reset_day":...,
 //    "period":...,...},"update":{"agent_sha":"...","agent_url":"/dl/agent.sh"}}
 // Monitor master switch: when paused, report/pair replies tell agents to
-// sleep 1h between probes (requests ~zero), cron alerts/calibration stop,
+// sleep 5min between probes, cron alerts/calibration stop,
 // and all archives/history/monthly data are retained for resume.
 // Agent self-update ported from old panel: update offered when the agent's
 // reported agent_sha differs from the embedded agent.sh (src/agent-sh.js);
@@ -353,7 +353,7 @@ async function addEvent(db, serverId, kind, text, nowSec) {
 function alertsOf(settings) {
   try { return JSON.parse(settings.alerts || "{}"); } catch { return {}; }
 }
-export const MONITOR_PAUSED_SLEEP_SEC = 3600;
+export const MONITOR_PAUSED_SLEEP_SEC = 300;
 export function monitorState(settings = {}) {
   const paused = settings.monitor_paused === "1" || settings.monitor_paused === 1 || settings.monitor_paused === true;
   return {
@@ -761,7 +761,7 @@ async function compareApi(db, servers, metric, rangeKey, nowSec, quota) {
 export async function handleReport(db, settings, srv, payload, nowSec, fetchFn = fetch, actualCount = 1) {
   if (monitorState(settings).paused) {
     // Do not ingest/write/alert while paused. Reply with the long-sleep
-    // directive so the agent probes only hourly; still offer agent
+    // directive so the agent probes every 5 minutes; still offer agent
     // self-update (old agents upgrade first, then sleep), and report the
     // current throttle instruction so an old agent does not clear an
     // active limit/cutoff just because monitoring is paused.
@@ -957,7 +957,7 @@ async function handlePair(req, db, settings, nowSec, fetchFn = fetch) {
   if (error) return json({ status: "error" }, error);
   if (monitorState(settings).paused) {
     // No pairing rows, alerts or token issue while paused; the agent
-    // probes hourly and pairing resumes automatically after unpause.
+    // probes every 5 minutes and pairing resumes automatically after unpause.
     return json({ status: "paused", paused: true, sleep_sec: MONITOR_PAUSED_SLEEP_SEC });
   }
   const ip = clientIp(req);
@@ -1687,8 +1687,8 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
       settings.monitor_paused = data.paused ? "1" : "0";
       settings.monitor_paused_at = data.paused ? String(nowSec) : "0";
       await addEvent(db, "", "monitor", data.paused
-        ? "⏸ 监控已暂停：Agent 每小时探一次，告警和用量校准已停，数据保留"
-        : "▶️ 监控已恢复：Agent 最迟 1 小时内自动回来上报", nowSec);
+        ? "⏸ 监控已暂停：Agent 每 5 分钟探一次，告警和用量校准已停，数据保留"
+        : "▶️ 监控已恢复：Agent 最迟 5 分钟内自动回来上报", nowSec);
     }
     return json({ ok: true, monitor: monitorState(settings) });
   }

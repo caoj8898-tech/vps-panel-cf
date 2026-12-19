@@ -88,7 +88,7 @@ input[type=range]:disabled{opacity:.55}
 
 <div class="card"><h2>额度与数据密度</h2>
 <div class="monitorbox"><div class="monitorhead"><div><div class="monitortitle">监控总开关</div>
-<div class="monitordesc">关掉后暂停上报和告警，Agent 每小时只探一次，请求次数让给别的项目；机器和数据都保留，随时打开继续。</div></div>
+<div class="monitordesc">关掉后暂停上报和告警，Agent 每 5 分钟只探一次，请求次数让给别的项目；机器和数据都保留，随时打开继续。</div></div>
 <div><label class="switch"><input type="checkbox" id="monitor_on" checked onchange="toggleMonitor(this)"><span class="track"></span><span class="knob"></span></label>
 <div class="monitorstate" id="monitor_state">开启中</div></div></div></div>
 <div class="pausedbanner" id="monitor_paused_banner"></div>
@@ -255,7 +255,7 @@ function renderMonitor(m){
  document.getElementById("monitor_state").textContent=on?"开启中":"已暂停";
  var banner=document.getElementById("monitor_paused_banner");
  if(m.paused){
-  banner.innerHTML="<b>已暂停</b>"+(m.paused_at?" · 暂停于 "+bjTime(m.paused_at):"")+"<br>Agent 每小时只探一次有没有恢复（请求几乎归零），离线告警和用量校准已停。首页数据停在暂停前，打开总开关后 Agent 最迟 1 小时内自动回来；想立刻恢复也可以在机器上重启 Agent。";
+  banner.innerHTML="<b>已暂停</b>"+(m.paused_at?" · 暂停于 "+bjTime(m.paused_at):"")+"<br>Agent 每 5 分钟只探一次有没有恢复，离线告警和用量校准已停。首页数据停在暂停前，打开总开关后 Agent 最迟 5 分钟内自动回来；想立刻恢复也可以在机器上重启 Agent。";
   banner.className="pausedbanner show";
  }else{banner.innerHTML="";banner.className="pausedbanner";}
  document.getElementById("q_controls").className=m.paused?"paused":"";
@@ -267,7 +267,7 @@ async function toggleMonitor(input){
   var d=await post("/api/settings/monitor",{paused:paused});
   if(DATA)DATA.monitor=d.monitor;
   renderMonitor(d.monitor);
-  msg(paused?"监控已暂停，Agent 将每小时探一次":"监控已恢复，Agent 最迟 1 小时内回来上报");
+  msg(paused?"监控已暂停，Agent 将每 5 分钟探一次":"监控已恢复，Agent 最迟 5 分钟内回来上报");
  }catch(e){
   input.checked=!paused;
   msg("总开关切换失败："+e.message,1);
