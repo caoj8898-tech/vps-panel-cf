@@ -96,6 +96,8 @@ input[type=range]:disabled{opacity:.55}
 <div class="qrow"><span>预计每天请求</span><b id="q_est_req">-</b></div>
 <div class="qrow"><span>预计每天读行</span><b id="q_est_read">-</b></div>
 <div class="qrow"><span>预计每天写行</span><b id="q_est_write">-</b></div>
+<div class="qrow"><span>今日全账号用量</span><b id="q_usage">未校准</b></div>
+<div class="qrow"><span>上次用量检查</span><b id="q_usage_at">-</b></div>
 <button onclick="saveQuota()">保存额度设置</button>
 <div class="msg" id="quota_msg"></div>
 <small>不管怎么选，后台都会把密度压在免费额度内（给账号里其他项目留了余量）；手动台数比实际少时按实际台数算，不会超。预计按首页每天看 4 小时、详情/对比看 1 小时估算。</small></div>
@@ -256,6 +258,15 @@ function renderQuota(q){
  document.getElementById("q_est_req").textContent=fmtWan(q.estimate.requests)+" / "+fmtWan(q.budgets.requests);
  document.getElementById("q_est_read").textContent=fmtWan(q.estimate.reads)+" / "+fmtWan(q.budgets.reads);
  document.getElementById("q_est_write").textContent=fmtWan(q.estimate.writes)+" / "+fmtWan(q.budgets.writes);
+ var cal=q.calibration||{},u=cal.usage;
+ if(u&&u.checked_at){
+  document.getElementById("q_usage").textContent="请求 "+fmtWan(u.requests||0)+" · 读 "+fmtWan(u.reads||0)+" · 写 "+fmtWan(u.writes||0)+((u.kv_reads||u.kv_writes)?" · KV读 "+fmtWan(u.kv_reads||0)+" KV写 "+fmtWan(u.kv_writes||0):"")+"（"+(cal.label||"正常")+"）";
+  var d=new Date((u.checked_at+8*3600)*1000);
+  document.getElementById("q_usage_at").textContent=d.toISOString().slice(5,16).replace("T"," ")+"（北京时间）"+(u.error?" · 上次查询失败，保留原密度":"");
+ }else{
+  document.getElementById("q_usage").textContent="未校准（后台硬上限兜底）";
+  document.getElementById("q_usage_at").textContent="每天 08:10 / 14:00 / 20:00 自动检查";
+ }
 }
 function quotaPreview(){
  clearTimeout(quotaTimer);

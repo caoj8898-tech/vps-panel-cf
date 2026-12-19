@@ -62,15 +62,34 @@ export function estimateQuota(n, histMin, homeSec, detailSec) {
   };
 }
 
-export function computeQuota(settings = {}, actualCount = 0) {
+const CALIBRATION = [
+  { factor: 1, home: 0, detail: 0, histSkip: 0, label: "正常" },
+  { factor: 0.65, home: 30, detail: 120, histSkip: 1, label: "偏高，已自动降密度" },
+  { factor: 0.4, home: 60, detail: 300, histSkip: 2, label: "很高，已自动降密度" },
+  { factor: 0.22, home: 120, detail: 600, histSkip: 3, label: "接近上限，已自动降密度" },
+];
+export function calibrationOf(settings = {}, nowSec = Math.floor(Date.now() / 1000)) {
+  let u = null;
+  try { u = typeof settings.cf_usage === "string" ? JSON.parse(settings.cf_usage) : settings.cf_usage; } catch { }
+  if (!u || typeof u !== "object" || !u.checked_at) return { level: 0, label: CALIBRATION[0].label, usage: null };
+  // Stale calibration (>36h, e.g. token removed) stops tightening; the
+  // hard budgets still guarantee the cap on their own.
+  const level = nowSec - Number(u.checked_at) > 36 * 3600 ? 0
+    : Math.max(0, Math.min(3, Math.trunc(Number(u.level) || 0)));
+  return { level, label: CALIBRATION[level].label, usage: u };
+}
+
+export function computeQuota(settings = {}, actualCount = 0, nowSec = Math.floor(Date.now() / 1000)) {
   const sel = normalizeQuotaSettings(settings);
   const actual = Math.max(0, Math.trunc(Number(actualCount) || 0));
   const effective = Math.max(1, actual, sel.count_mode === "manual" ? sel.manual_count : 0);
   const mode = QUOTA_MODES[sel.mode];
+  const cal = calibrationOf(settings, nowSec);
+  const calCfg = CALIBRATION[cal.level];
   const target = {
-    requests: QUOTA_BUDGETS.requests * mode.use,
-    reads: QUOTA_BUDGETS.reads * mode.use,
-    writes: QUOTA_BUDGETS.writes * mode.use,
+    requests: QUOTA_BUDGETS.requests * mode.use * calCfg.factor,
+    reads: QUOTA_BUDGETS.reads * mode.use * calCfg.factor,
+    writes: QUOTA_BUDGETS.writes * mode.use * calCfg.factor,
   };
   const fits = (est, lim) =>
     est.requests <= lim.requests && est.reads <= lim.reads && est.writes <= lim.writes;
@@ -80,9 +99,9 @@ export function computeQuota(settings = {}, actualCount = 0) {
   // fall back to the sparsest combo that fits the hard budgets.
   let chosen = null;
   outer:
-  for (const histMin of HIST_CANDIDATES) {
-    for (const homeSec of HOME_CANDIDATES.filter((s) => s >= mode.home)) {
-      for (const detailSec of DETAIL_CANDIDATES.filter((s) => s >= mode.detail)) {
+  for (const histMin of HIST_CANDIDATES.slice(calCfg.histSkip)) {
+    for (const homeSec of HOME_CANDIDATES.filter((s) => s >= Math.max(mode.home, calCfg.home))) {
+      for (const detailSec of DETAIL_CANDIDATES.filter((s) => s >= Math.max(mode.detail, calCfg.detail))) {
         const est = estimateQuota(effective, histMin, homeSec, detailSec);
         if (fits(est, target)) { chosen = { histMin, homeSec, detailSec, est }; break outer; }
       }
@@ -122,6 +141,7 @@ export function computeQuota(settings = {}, actualCount = 0) {
     report_interval_sec: 60,
     estimate: chosen.est,
     budgets: { ...QUOTA_BUDGETS },
+    calibration: { level: cal.level, label: cal.label, usage: cal.usage },
     within_budget: fits(chosen.est, QUOTA_BUDGETS),
   };
 }

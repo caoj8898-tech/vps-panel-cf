@@ -35,3 +35,4 @@ crons = ["*/2 * * * *"]
 # 可选密钥（用 wrangler secret put 设置，不要写在这里）：
 #   SETUP_TOKEN    首次 /setup 设置密码时要填的口令（推荐设置，防别人抢先设密码）
 #   ADMIN_PASSWORD 设了则首次访问时自动用它建好登录密码（ADMIN_USER 默认 admin）
+#   CF_ANALYTICS_TOKEN 只读分析令牌（可选）：每天 3 次读取全账号用量校准密度

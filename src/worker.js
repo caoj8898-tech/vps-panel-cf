@@ -22,6 +22,7 @@ import { AGENT_SH } from "./agent-sh.js";
 import { VERSION } from "./version.js";
 import { themeSnippet, lightBgColor } from "./theme.js";
 import { computeQuota, normalizeQuotaSettings } from "./quota.js";
+import { fetchAccountUsage, parseUsage, dueUsageSlot } from "./usage.js";
 import { ICON_512_B64, ICON_192_B64, APPLE_TOUCH_ICON_B64, FAVICON_B64 } from "./icons.js";
 export { VERSION };
 
@@ -591,7 +592,7 @@ export function serverView(srv, st, monthly, sla, nowSec, idx, latestSha = "") {
 }
 async function statePayload(db, settings, nowSec) {
   const servers = await getServers(db);
-  const quota = computeQuota(settings, servers.length);
+  const quota = computeQuota(settings, servers.length, nowSec);
   const stateRows = (await db.prepare("SELECT * FROM state").all()).results || [];
   const states = {};
   let needLegacySla = false;
@@ -744,7 +745,7 @@ async function compareApi(db, servers, metric, rangeKey, nowSec, quota) {
 
 // ---------- agent report ingestion ----------
 export async function handleReport(db, settings, srv, payload, nowSec, fetchFn = fetch, actualCount = 1) {
-  const quota = computeQuota(settings, actualCount);
+  const quota = computeQuota(settings, actualCount, nowSec);
   const rx = Math.trunc(num(payload.rx_total)), tx = Math.trunc(num(payload.tx_total));
   const prev = await db.prepare("SELECT * FROM state WHERE server_id = ?").bind(srv.id).first();
   const hadLast = !!(prev && num(prev.last_ts));
@@ -1350,6 +1351,27 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
       }
     }
   }
+  // Account usage calibration 3x/day Beijing (08:10/14:00/20:00) when
+  // the read-only Analytics secret is configured. Failure keeps the
+  // previous level (fail closed); no token = hard budgets only.
+  let usageCheck = null;
+  if (env.CF_ANALYTICS_TOKEN) {
+    const prev = parseUsage(settings);
+    const slot = dueUsageSlot(prev, nowSec);
+    if (slot) {
+      try {
+        const usage = await fetchAccountUsage(env.CF_ANALYTICS_TOKEN, fetchFn, nowSec);
+        usage.slot = slot;
+        await setSetting(db, "cf_usage", JSON.stringify(usage));
+        usageCheck = usage;
+      } catch (e) {
+        const kept = { ...(prev || {}), slot, error: String(e?.message || e), error_at: nowSec };
+        if (!kept.checked_at) kept.checked_at = nowSec;
+        await setSetting(db, "cf_usage", JSON.stringify(kept));
+        usageCheck = kept;
+      }
+    }
+  }
   // Prune: history >35d, reports >48h (SLA window), events keep latest 200,
   // stale login fails / pair hits.
   await db.prepare("DELETE FROM history WHERE ts < ?").bind(nowSec - 35 * 24 * 3600).run();
@@ -1358,7 +1380,7 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
   await db.prepare("DELETE FROM pair_hits WHERE ip IN (SELECT ip FROM pair_hits LIMIT -1 OFFSET 1000)").run();
   await db.prepare("DELETE FROM login_fails WHERE locked_until < ? AND alerted_ts < ?").bind(nowSec - 86400, nowSec - 86400).run();
   await prunePairing(db, nowSec);
-  return { sent };
+  return { sent, usage: usageCheck };
 }
 
 // ---------- router ----------
@@ -1372,7 +1394,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
   const agentPath = path === "/api/report" || path === "/api/pair" ||
     path === "/dl/agent.sh" || path === "/dl/install-agent.sh";
   const settings = agentPath
-    ? await getSettings(db, ["alerts", "site_title", "quota_mode", "quota_count_mode", "quota_manual_count"])
+    ? await getSettings(db, ["alerts", "site_title", "quota_mode", "quota_count_mode", "quota_manual_count", "cf_usage"])
     : await getSettings(db);
   // Optional first-password seeding from a Worker secret (documented in README).
   if (!agentPath && needsSetup(settings) && env.ADMIN_PASSWORD && settings.must_reset_password !== "1") {
@@ -1531,12 +1553,12 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
   }
   if (path === "/api/history" && method === "GET") {
     const servers = await getServers(db);
-    const data = await historyApi(db, servers, url.searchParams.get("id") || "", url.searchParams.get("range") || "24h", nowSec, computeQuota(settings, servers.length));
+    const data = await historyApi(db, servers, url.searchParams.get("id") || "", url.searchParams.get("range") || "24h", nowSec, computeQuota(settings, servers.length, nowSec));
     return data ? json(data) : json({ status: "error" }, 404);
   }
   if (path === "/api/compare" && method === "GET") {
     const servers = await getServers(db);
-    return json(await compareApi(db, servers, url.searchParams.get("metric") || "ping1", url.searchParams.get("range") || "24h", nowSec, computeQuota(settings, servers.length)));
+    return json(await compareApi(db, servers, url.searchParams.get("metric") || "ping1", url.searchParams.get("range") || "24h", nowSec, computeQuota(settings, servers.length, nowSec)));
   }
   if (path === "/api/order" && method === "POST") {
     const { data, error } = await readJson(req);
@@ -1592,7 +1614,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
       bg_color: lightBgColor(settings.bg_color),
       dashboard_user: settings.dashboard_user || "admin",
       alerts: alertsOf(settings),
-      quota: computeQuota(settings, (await getServers(db)).length),
+      quota: computeQuota(settings, (await getServers(db)).length, nowSec),
       servers: await getServers(db),
       pairing: await (async () => { await prunePairing(db, nowSec); return ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts").all()).results || []); })(),
     });
@@ -1611,8 +1633,8 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     }
     const servers = await getServers(db);
     return json({ ok: true, quota: computeQuota(
-      { quota_mode: sel.mode, quota_count_mode: sel.count_mode, quota_manual_count: sel.manual_count },
-      servers.length) });
+      { quota_mode: sel.mode, quota_count_mode: sel.count_mode, quota_manual_count: sel.manual_count, cf_usage: settings.cf_usage },
+      servers.length, nowSec) });
   }
   if (path === "/api/settings/servers" && method === "POST") {
     const { data, error } = await readJson(req);

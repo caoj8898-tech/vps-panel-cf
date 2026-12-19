@@ -8,6 +8,7 @@ import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
 import { SETTINGS_HTML, SETUP_HTML } from "../src/settings-ui.js";
 import { beijingThemeName, THEME_CSS, themeSnippet, lightBgColor } from "../src/theme.js";
 import { computeQuota, estimateQuota, QUOTA_BUDGETS } from "../src/quota.js";
+import { fetchAccountUsage, usageLevel, dueUsageSlot } from "../src/usage.js";
 
 let pass = 0, fail = 0;
 function ok(cond, name, extra = "") {
@@ -600,7 +601,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261219.1", "single VERSION constant is v20261219.1");
+    eq(VERSION, "v20261219.2", "single VERSION constant is v20261219.2");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -936,6 +937,65 @@ async function main() {
     // token index column populated
     const tokRow = envQ.DB.db.prepare("SELECT token FROM servers WHERE id='q1'").get();
     eq(tokRow.token, tokQ, "servers.token column populated for indexed lookup");
+  }
+
+  // --- CF account usage calibration (mock GraphQL) ---
+  {
+    const calls = [];
+    const mockFetch = async (url, init = {}) => {
+      calls.push(String(url));
+      if (String(url).endsWith("/accounts")) return Response.json({ success: true, result: [{ id: "acct123" }] });
+      const body = JSON.parse(init.body);
+      ok(body.query.includes("workersInvocationsAdaptive") && body.query.includes("d1AnalyticsAdaptiveGroups") && body.query.includes("kvOperationsAdaptiveGroups"), "usage GraphQL covers Workers+D1+KV");
+      eq(body.variables.accountTag, "acct123", "account id looked up from token");
+      return Response.json({ data: { viewer: { accounts: [{
+        workersInvocationsAdaptive: [{ sum: { requests: 40000 } }, { sum: { requests: 5000 } }],
+        d1AnalyticsAdaptiveGroups: [{ sum: { rowsRead: 2000000, rowsWritten: 30000 } }],
+        kvOperationsAdaptiveGroups: [
+          { sum: { requests: 1234 }, dimensions: { actionType: "read" } },
+          { sum: { requests: 56 }, dimensions: { actionType: "write" } },
+        ],
+      }] } } });
+    };
+    const noonUtc = Math.floor(Date.UTC(2026, 11, 19, 6, 0, 0) / 1000); // 14:00 Beijing, 25% of quota day
+    const u = await fetchAccountUsage("tok", mockFetch, noonUtc);
+    eq(u.requests, 45000, "usage workers requests summed");
+    eq(u.reads, 2000000, "usage D1 rows read");
+    eq(u.writes, 30000, "usage D1 rows written");
+    eq(u.kv_reads, 1234, "usage KV reads");
+    eq(u.kv_writes, 56, "usage KV writes");
+    ok(u.level >= 2, "hot pace raises calibration level", "level=" + u.level);
+    eq(usageLevel({ requests: 1000, reads: 100000, writes: 1000 }, noonUtc), 0, "cool pace level 0");
+    // density tightens under calibration, hard caps still hold
+    const hot = computeQuota({ cf_usage: JSON.stringify(u) }, 3, noonUtc);
+    const cool = computeQuota({}, 3, noonUtc);
+    ok(hot.history_interval_min > cool.history_interval_min || hot.home_refresh_sec > cool.home_refresh_sec, "calibration tightens density");
+    ok(hot.within_budget, "calibrated quota within hard budgets");
+    eq(hot.calibration.usage.requests, 45000, "quota carries usage for settings card");
+    // slots: init immediately, then 08:10/14:00/20:00 Beijing once each
+    ok(dueUsageSlot(null, noonUtc).endsWith(":init"), "first calibration runs immediately");
+    const slot1400 = dueUsageSlot({ checked_at: noonUtc - 3600, slot: "x" }, noonUtc);
+    ok(slot1400 && slot1400.endsWith(":840"), "14:00 Beijing slot due");
+    eq(dueUsageSlot({ checked_at: noonUtc, slot: slot1400 }, noonUtc + 120), null, "slot runs once");
+    eq(dueUsageSlot({ checked_at: noonUtc }, noonUtc + 3600), null, "no check outside slots");
+    // cron integration + failure keeps previous level
+    const envU = makeEnv(); envU.CF_ANALYTICS_TOKEN = "tok";
+    const { auth: authU } = await setupAdmin(envU, "UsagePass1!");
+    const cron1 = await runCron(envU, noonUtc, mockFetch);
+    eq(cron1.usage.requests, 45000, "cron calibration stores usage");
+    const setU = await req(envU, "/api/settings", { headers: authU, now: noonUtc });
+    eq(setU.json.quota.calibration.usage.reads, 2000000, "settings quota shows account usage");
+    ok(SETTINGS_HTML.includes("今日全账号用量") && SETTINGS_HTML.includes("上次用量检查"), "settings card usage rows");
+    const failFetch = async () => Response.json({ success: false }, { status: 500 });
+    const evening = Math.floor(Date.UTC(2026, 11, 19, 12, 0, 0) / 1000); // 20:00 Beijing
+    const cron2 = await runCron(envU, evening, failFetch);
+    ok(cron2.usage.error, "failed calibration recorded");
+    eq(cron2.usage.level, u.level, "failure keeps previous level (fail closed)");
+    eq(cron2.usage.requests, 45000, "failure keeps previous usage values");
+    // no token: cron does not call out, hard caps only
+    const envN = makeEnv();
+    const cron3 = await runCron(envN, noonUtc, async () => { throw new Error("should not fetch"); });
+    eq(cron3.usage, null, "no token = no calibration call");
   }
 console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
