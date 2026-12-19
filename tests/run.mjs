@@ -601,7 +601,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261219.4", "single VERSION constant is v20261219.4");
+    eq(VERSION, "v20261219.5", "single VERSION constant is v20261219.5");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1076,6 +1076,43 @@ async function main() {
     eq(stAfter.json.monitor.paused, false, "state monitor resumed");
     eq(stAfter.json.servers[0].online, true, "server online again after resume report");
     ok(stAfter.json.servers[0].monthly.used >= 1000000, "monthly data survived pause/resume");
+    eq(stAfter.json.monitor.fresh_at, T0 + 3760, "fresh_at set when all agents reported after resume");
+    eq(stAfter.json.monitor.fresh_pending, false, "fresh no longer pending after all reported");
+    ok(DASHBOARD_HTML.includes("数据已是最新") && DASHBOARD_HTML.includes("dismissFresh") &&
+       DASHBOARD_HTML.includes("resume_fresh_seen") && DASHBOARD_HTML.includes("等待 Agent 回报最新数据"),
+       "home fresh banner dismissible + waiting banner");
+    // second pause/resume with 2 servers: push only after BOTH fresh, once
+    await req(envP, "/api/settings/alerts", { method: "POST", headers: authP, now: T0 + 3800,
+      body: { enabled: true, telegram: { bot_token: "tok", chat_id: "42" }, serverchan_sendkey: "sck" } });
+    const cP2 = await req(envP, "/api/settings/servers", { method: "POST", headers: authP, now: T0 + 3800, body: { id: "p2", name: "P2" } });
+    const tokP2 = cP2.json.server.token;
+    const shaNow = await agentSha();
+    await req(envP, "/api/report", { method: "POST", headers: { "X-Token": tokP2 }, now: T0 + 3860, body: agentPayload({ agent_sha: shaNow }) });
+    await req(envP, "/api/settings/monitor", { method: "POST", headers: authP, now: T0 + 3900, body: { paused: true } });
+    const resume2 = await req(envP, "/api/settings/monitor", { method: "POST", headers: authP, now: T0 + 4200, body: { paused: false } });
+    eq(resume2.json.monitor.resumed_at, T0 + 4200, "resumed_at recorded");
+    eq(resume2.json.monitor.fresh_pending, true, "fresh pending right after resume");
+    const pushes = [];
+    const pushFetch = async (url, init) => { pushes.push({ url: String(url), body: String(init?.body || "") }); return { ok: true }; };
+    await req(envP, "/api/report", { method: "POST", headers: { "X-Token": tokP }, now: T0 + 4260, fetchFn: pushFetch,
+      body: agentPayload({ agent_sha: shaNow, rx_total: 1011000000, tx_total: 2011000000 }) });
+    eq(pushes.length, 0, "no fresh push until all agents reported");
+    const stWait = await req(envP, "/api/state", { headers: authP, now: T0 + 4260, fetchFn: pushFetch });
+    eq(stWait.json.monitor.fresh_pending, true, "state still waiting for second agent");
+    await req(envP, "/api/report", { method: "POST", headers: { "X-Token": tokP2 }, now: T0 + 4320, fetchFn: pushFetch,
+      body: agentPayload({ agent_sha: shaNow, rx_total: 1001000000, tx_total: 2001000000 }) });
+    eq(pushes.length, 2, "fresh push sent once via Telegram + ServerChan");
+    ok(pushes.some((x) => x.url.includes("api.telegram.org")), "fresh push via Telegram");
+    ok(pushes.some((x) => x.url.includes("sctapi.ftqq.com")), "fresh push via ServerChan");
+    ok(pushes.every((x) => decodeURIComponent(x.body).includes("监控已恢复，数据已是最新")), "fresh push text");
+    await req(envP, "/api/report", { method: "POST", headers: { "X-Token": tokP }, now: T0 + 4380, fetchFn: pushFetch,
+      body: agentPayload({ agent_sha: shaNow, rx_total: 1012000000, tx_total: 2012000000 }) });
+    await req(envP, "/api/state", { headers: authP, now: T0 + 4380, fetchFn: pushFetch });
+    eq(pushes.length, 2, "fresh push not repeated on later reports/state");
+    const stFresh = await req(envP, "/api/state", { headers: authP, now: T0 + 4380 });
+    eq(stFresh.json.monitor.fresh_at, T0 + 4320, "fresh_at is when last agent reported");
+    const expFresh = await req(envP, "/api/settings/export", { headers: authP, now: T0 + 4380 });
+    eq(expFresh.json.settings.monitor_resume_fresh_at, T0 + 4320, "export carries fresh_at (no re-push after import)");
   }
 console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

@@ -129,6 +129,10 @@ export function beijingDateStr(tsSec) {
   const d = new Date((tsSec + 8 * 3600) * 1000);
   return fmtDate(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
 }
+export function beijingTimeStr(tsSec) {
+  const d = new Date((tsSec + 8 * 3600) * 1000);
+  return `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
+}
 export function cleanCreated(v, nowSec = Math.floor(Date.now() / 1000)) {
   const s = String(v || "").trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return "";
@@ -356,9 +360,14 @@ function alertsOf(settings) {
 export const MONITOR_PAUSED_SLEEP_SEC = 300;
 export function monitorState(settings = {}) {
   const paused = settings.monitor_paused === "1" || settings.monitor_paused === 1 || settings.monitor_paused === true;
+  const resumed_at = paused ? 0 : Math.max(0, Math.trunc(num(settings.monitor_resumed_at)));
+  const fresh_at = paused ? 0 : Math.max(0, Math.trunc(num(settings.monitor_resume_fresh_at)));
   return {
     paused,
     paused_at: paused ? Math.max(0, Math.trunc(num(settings.monitor_paused_at))) : 0,
+    resumed_at,
+    fresh_at,
+    fresh_pending: !!(resumed_at && !fresh_at),
     sleep_sec: MONITOR_PAUSED_SLEEP_SEC,
   };
 }
@@ -404,6 +413,32 @@ export async function notify(settings, text, fetchFn = fetch) {
     } catch { failed.push("Webhook"); }
   }
   return { ok: channels, failed };
+}
+
+// After pause -> resume, once every enabled agent (bound, or has reported
+// before) has reported fresh data at/after the resume moment, announce
+// exactly once per resume: one push via the configured channels
+// (Telegram / ServerChan / webhook) plus fresh_at for the home banner.
+// The conditional UPDATE claims the announcement so concurrent reports
+// cannot double-push. Servers never bound/reported do not block it.
+export async function maybeResumeFresh(db, settings, nowSec, fetchFn = fetch) {
+  const mon = monitorState(settings);
+  if (mon.paused || !mon.resumed_at || mon.fresh_at) return false;
+  const rows = ((await db.prepare(
+    `SELECT s.id AS id, st.last_ts AS last_ts,
+            EXISTS(SELECT 1 FROM bindings b WHERE b.server_id = s.id) AS bound
+     FROM servers s LEFT JOIN state st ON st.server_id = s.id`).all()).results || []);
+  const enabled = rows.filter((r) => num(r.last_ts) > 0 || num(r.bound) > 0);
+  if (!enabled.length || !enabled.every((r) => num(r.last_ts) >= mon.resumed_at)) return false;
+  const claim = await db.prepare(
+    "UPDATE settings SET v = ? WHERE k = 'monitor_resume_fresh_at' AND (v IS NULL OR v = '' OR v = '0')")
+    .bind(String(nowSec)).run();
+  if (!num(claim?.meta?.changes)) return false;
+  settings.monitor_resume_fresh_at = String(nowSec);
+  const msg = `✅ 监控已恢复，数据已是最新（更新于 ${beijingTimeStr(nowSec)}，全部 ${enabled.length} 台已上报）`;
+  if (alertsOf(settings).enabled !== false) await notify(settings, msg, fetchFn);
+  await addEvent(db, "", "monitor", msg, nowSec);
+  return true;
 }
 
 // ---------- HTTP helpers ----------
@@ -602,7 +637,8 @@ export function serverView(srv, st, monthly, sla, nowSec, idx, latestSha = "") {
     agent_sha: p.agent_sha || "", agent_latest_sha: latestSha,
   };
 }
-async function statePayload(db, settings, nowSec) {
+async function statePayload(db, settings, nowSec, fetchFn = fetch) {
+  await maybeResumeFresh(db, settings, nowSec, fetchFn);
   const monitor = monitorState(settings);
   const servers = await getServers(db);
   const quota = computeQuota(settings, servers.length, nowSec);
@@ -937,6 +973,7 @@ export async function handleReport(db, settings, srv, payload, nowSec, fetchFn =
     .bind(srv.id, nowSec, rx, tx, rxSpeed, txSpeed, JSON.stringify(spark), JSON.stringify(storedPayload), histMin));
   if (db.batch) await db.batch(stmts);
   else for (const st of stmts) await st.run();
+  await maybeResumeFresh(db, settings, nowSec, fetchFn);
 
   const latestSha = await agentSha();
   const update = String(payload.agent_sha || "") === latestSha
@@ -1094,6 +1131,8 @@ async function exportData(db, settings, opts, nowSec) {
       quota_manual_count: normalizeQuotaSettings(settings).manual_count,
       monitor_paused: monitorState(settings).paused ? "1" : "0",
       monitor_paused_at: monitorState(settings).paused_at,
+      monitor_resumed_at: monitorState(settings).resumed_at,
+      monitor_resume_fresh_at: monitorState(settings).fresh_at,
     },
     servers, monthly, bindings,
   };
@@ -1200,6 +1239,8 @@ export async function importData(db, data, nowSec) {
       const paused = settingsIn.monitor_paused === "1" || settingsIn.monitor_paused === 1 || settingsIn.monitor_paused === true;
       setS("monitor_paused", paused ? "1" : "0");
       setS("monitor_paused_at", paused ? Math.max(0, Math.trunc(num(settingsIn.monitor_paused_at))) : 0);
+      setS("monitor_resumed_at", paused ? 0 : Math.max(0, Math.trunc(num(settingsIn.monitor_resumed_at))));
+      setS("monitor_resume_fresh_at", paused ? 0 : Math.max(0, Math.trunc(num(settingsIn.monitor_resume_fresh_at))));
     }
     if (settingsIn.alerts) {
       if (typeof settingsIn.alerts !== "object") return bad("导入字段 alerts 格式不对");
@@ -1450,7 +1491,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
   const agentPath = path === "/api/report" || path === "/api/pair" ||
     path === "/dl/agent.sh" || path === "/dl/install-agent.sh";
   const settings = agentPath
-    ? await getSettings(db, ["alerts", "site_title", "quota_mode", "quota_count_mode", "quota_manual_count", "cf_usage", "monitor_paused", "monitor_paused_at"])
+    ? await getSettings(db, ["alerts", "site_title", "quota_mode", "quota_count_mode", "quota_manual_count", "cf_usage", "monitor_paused", "monitor_paused_at", "monitor_resumed_at", "monitor_resume_fresh_at"])
     : await getSettings(db);
   // Optional first-password seeding from a Worker secret (documented in README).
   if (!agentPath && needsSetup(settings) && env.ADMIN_PASSWORD && settings.must_reset_password !== "1") {
@@ -1599,7 +1640,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
   if (!authed) return needAuth();
   if (method !== "GET" && !sameOrigin(req)) return json({ error: "跨站请求已拒绝" }, 403);
 
-  if (path === "/api/state" && method === "GET") return json(await statePayload(db, settings, nowSec));
+  if (path === "/api/state" && method === "GET") return json(await statePayload(db, settings, nowSec, fetchFn));
   if (path === "/api/events" && method === "GET") {
     return json(((await db.prepare("SELECT ts, server_id, kind, text FROM events ORDER BY ts DESC, id DESC LIMIT 30").all()).results || []));
   }
@@ -1684,8 +1725,12 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     if (data.paused !== was.paused) {
       await setSetting(db, "monitor_paused", data.paused ? "1" : "0");
       await setSetting(db, "monitor_paused_at", data.paused ? nowSec : 0);
+      await setSetting(db, "monitor_resumed_at", data.paused ? 0 : nowSec);
+      await setSetting(db, "monitor_resume_fresh_at", 0);
       settings.monitor_paused = data.paused ? "1" : "0";
       settings.monitor_paused_at = data.paused ? String(nowSec) : "0";
+      settings.monitor_resumed_at = data.paused ? "0" : String(nowSec);
+      settings.monitor_resume_fresh_at = "0";
       await addEvent(db, "", "monitor", data.paused
         ? "⏸ 监控已暂停：Agent 每 5 分钟探一次，告警和用量校准已停，数据保留"
         : "▶️ 监控已恢复：Agent 最迟 5 分钟内自动回来上报", nowSec);
