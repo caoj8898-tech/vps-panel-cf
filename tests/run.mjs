@@ -601,7 +601,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261219.6", "single VERSION constant is v20261219.6");
+    eq(VERSION, "v20261219.7", "single VERSION constant is v20261219.7");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1158,6 +1158,16 @@ async function main() {
     await notify(stFail, "测试", async (u) => { c6.push(String(u)); return { ok: true }; }, { db: envR.DB, nowSec: T0, allChannels: true });
     eq(c6.length, 2, "test push sends to all configured channels");
     eq(serverchanDaily(stFail, T0).used, 1, "test push ServerChan counts toward daily 5");
+  }
+  // --- password eye toggle: all secret fields masked by default ---
+  {
+    for (const id of ["a_tg_token","a_sckey","a_webhook","p_cur","p_new"])
+      ok(SETTINGS_HTML.includes('id="'+id+'" type="password"'), "settings secret masked: "+id);
+    eq((SETTINGS_HTML.match(/class="eye"/g)||[]).length, 5, "settings+setup eye buttons (5 settings + 3 setup)");
+    ok(LOGIN_HTML.includes('name="password" type="password"') && LOGIN_HTML.includes('class="eye"') && LOGIN_HTML.includes("togglePw"), "login password masked + eye");
+    ok(SETUP_HTML.includes('name="setup_token" type="password"'), "setup token masked");
+    eq((SETUP_HTML.match(/class="eye"/g)||[]).length, 3, "setup eye buttons x3");
+    ok(SETTINGS_HTML.includes("function togglePw"), "togglePw defined");
   }
 console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

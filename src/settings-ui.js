@@ -57,6 +57,7 @@ input[type=range]:disabled{opacity:.55}
 .pausedbanner{display:none;border:1px solid #f0d9a8;background:#fff7e6;color:#7a5510;border-radius:12px;padding:12px 14px;margin:0 0 12px;line-height:1.6;font-size:14px}
 .pausedbanner.show{display:block}
 #q_controls.paused{opacity:.45}
+.pw{position:relative}.pw input{padding-right:46px}.pw .eye{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:38px;height:34px;margin:0;padding:0;background:transparent;color:#8a97a5;display:flex;align-items:center;justify-content:center;border-radius:8px}.pw .eye svg{width:22px;height:22px}.pw .eye.on{color:#2563eb}.pw .eye .slash{display:block}.pw .eye.on .slash{display:none}
 @media(prefers-color-scheme:dark){#install_card{background:#16233a!important;border-color:#2c4a7c!important}body{background:#000;color:#e5e5ea}.card{background:#1c1c1e;border-color:#38383a}input,select,textarea{background:#2c2c2e;border-color:#38383a;color:#fff}label{color:#aeaeb2}button.ghost{background:#1c1c1e}.srv{border-color:#38383a}}
 </style></head><body__BG_STYLE__><div class="wrap">
 <h1><a class="backbtn" href="/">‹ 返回</a> 设置</h1><div class="msg" id="msg"></div><div id="toast" role="status"></div>
@@ -127,16 +128,16 @@ input[type=range]:disabled{opacity:.55}
 <div class="grid">
 <div><label>离线判定（分钟没上报）</label><input id="a_offline" type="number" min="1" value="5"></div>
 <div><label>流量阈值 %（逗号分隔）</label><input id="a_thresholds" value="80,90,100"></div>
-<div><label>Telegram Bot Token</label><input id="a_tg_token" autocomplete="off"></div>
+<div><label>Telegram Bot Token</label><div class="pw"><input id="a_tg_token" type="password" autocomplete="off"><button type="button" class="eye" aria-label="显示或隐藏" title="显示/隐藏" onclick="togglePw(this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><line class="slash" x1="4" y1="20" x2="20" y2="4"/></svg></button></div></div>
 <div><label>Telegram Chat ID</label><input id="a_tg_chat"></div>
-<div><label>Server酱 SendKey（方糖）</label><input id="a_sckey" autocomplete="off"><small id="a_sc_today">今日方糖已用 0/5</small></div>
-<div><label>通用 Webhook 地址</label><input id="a_webhook" placeholder="https://…"></div>
+<div><label>Server酱 SendKey（方糖）</label><div class="pw"><input id="a_sckey" type="password" autocomplete="off"><button type="button" class="eye" aria-label="显示或隐藏" title="显示/隐藏" onclick="togglePw(this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><line class="slash" x1="4" y1="20" x2="20" y2="4"/></svg></button></div><small id="a_sc_today">今日方糖已用 0/5</small></div>
+<div><label>通用 Webhook 地址</label><div class="pw"><input id="a_webhook" type="password" autocomplete="off" placeholder="https://…"><button type="button" class="eye" aria-label="显示或隐藏" title="显示/隐藏" onclick="togglePw(this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><line class="slash" x1="4" y1="20" x2="20" y2="4"/></svg></button></div></div>
 </div><small>推送顺序：方糖和 Telegram 都配了时，每天（北京时间）前 5 条走方糖，第 6 条起走 Telegram；只配一个就一直用那个。测试推送会发到所有已配通道，方糖那条也计入今日次数。</small><br><button onclick="saveAlerts()">保存告警设置</button><button class="ghost" onclick="testAlerts()">发送测试推送</button></div>
 
 <div class="card"><h2>登录账号</h2><div class="grid">
 <div><label>用户名</label><input id="p_user"></div>
-<div><label>当前密码</label><input id="p_cur" type="password" autocomplete="current-password"></div>
-<div><label>新密码（支持特殊符号）</label><input id="p_new" type="password" autocomplete="new-password"></div></div>
+<div><label>当前密码</label><div class="pw"><input id="p_cur" type="password" autocomplete="current-password"><button type="button" class="eye" aria-label="显示或隐藏" title="显示/隐藏" onclick="togglePw(this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><line class="slash" x1="4" y1="20" x2="20" y2="4"/></svg></button></div></div>
+<div><label>新密码（支持特殊符号）</label><div class="pw"><input id="p_new" type="password" autocomplete="new-password"><button type="button" class="eye" aria-label="显示或隐藏" title="显示/隐藏" onclick="togglePw(this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><line class="slash" x1="4" y1="20" x2="20" y2="4"/></svg></button></div></div></div>
 <button onclick="savePassword()">修改登录账号</button><button class="ghost" onclick="logout()">退出登录</button></div>
 
 <div class="card"><h2>备份导出 / 导入</h2>
@@ -151,6 +152,7 @@ input[type=range]:disabled{opacity:.55}
 <div class="version-footer" style="text-align:center;color:#8a97a5;font-size:12px;padding:4px 0 10px">Vps Panel CF __VERSION__</div>
 </div>
 <script>
+function togglePw(btn){var inp=btn.parentNode.querySelector("input");if(!inp)return;var show=inp.type==="password";inp.type=show?"text":"password";btn.classList.toggle("on",show);btn.setAttribute("aria-label",show?"隐藏":"显示");}
 var DATA=null;
 var toastTimer=null;
 function msg(t,err){var m=document.getElementById("msg");m.textContent=t;m.className="msg"+(err?" err":"");
@@ -567,14 +569,16 @@ export const SETUP_HTML = `<!DOCTYPE html>
 h1{font-size:19px;margin:0 0 8px;text-align:center}label{display:block;font-size:13px;color:#666;margin:12px 0 6px}
 input{width:100%;box-sizing:border-box;padding:11px;border:1px solid #d5dae0;border-radius:9px;font-size:16px}
 button{width:100%;margin-top:20px;padding:12px;border:0;border-radius:9px;background:#2563eb;color:#fff;font-size:16px}
+.pw{position:relative}.pw input{padding-right:46px}.pw .eye{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:38px;height:34px;margin:0;padding:0;background:transparent;color:#8a97a5;display:flex;align-items:center;justify-content:center;border-radius:8px}.pw .eye svg{width:22px;height:22px}.pw .eye.on{color:#2563eb}.pw .eye .slash{display:block}.pw .eye.on .slash{display:none}
 .err{color:#d33;font-size:13px;min-height:18px;text-align:center}.tip{color:#999;font-size:12px;text-align:center;margin-top:14px}
 @media(prefers-color-scheme:dark){body{background:#000}.card{background:#1c1c1e}h1{color:#fff}input{background:#2c2c2e;border-color:#38383a;color:#fff}}</style></head>
 <body><form class="card" method="post" action="/setup">
 <h1>设置面板登录密码</h1><div class="err">__SETUP_ERROR__</div>
 <label>用户名</label><input name="username" autocomplete="username" autocapitalize="off" required>
-<label>密码（支持特殊符号）</label><input name="password" type="password" autocomplete="new-password" required>
-<label>再输一遍密码</label><input name="password2" type="password" autocomplete="new-password" required>
-<label>设置口令（部署时设了 SETUP_TOKEN 才填）</label><input name="setup_token" autocomplete="off">
+<label>密码（支持特殊符号）</label><div class="pw"><input name="password" type="password" autocomplete="new-password" required><button type="button" class="eye" aria-label="显示或隐藏" title="显示/隐藏" onclick="togglePw(this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><line class="slash" x1="4" y1="20" x2="20" y2="4"/></svg></button></div>
+<label>再输一遍密码</label><div class="pw"><input name="password2" type="password" autocomplete="new-password" required><button type="button" class="eye" aria-label="显示或隐藏" title="显示/隐藏" onclick="togglePw(this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><line class="slash" x1="4" y1="20" x2="20" y2="4"/></svg></button></div>
+<label>设置口令（部署时设了 SETUP_TOKEN 才填）</label><div class="pw"><input name="setup_token" type="password" autocomplete="off"><button type="button" class="eye" aria-label="显示或隐藏" title="显示/隐藏" onclick="togglePw(this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><line class="slash" x1="4" y1="20" x2="20" y2="4"/></svg></button></div>
 <button type="submit">保存并登录</button>
 <div class="tip">只在还没设密码、或导入旧数据后需要重设密码时可用</div>
-</form></body></html>`;
+</form><script>function togglePw(btn){var inp=btn.parentNode.querySelector("input");if(!inp)return;var show=inp.type==="password";inp.type=show?"text":"password";btn.classList.toggle("on",show);btn.setAttribute("aria-label",show?"隐藏":"显示");}
+</script></body></html>`;
