@@ -4,7 +4,7 @@
 // tightens density earlier when the whole account (other projects
 // included) is pacing hot. Any failure keeps the previous level.
 export const CF_LIMITS = { requests: 100000, reads: 5000000, writes: 100000, kv_reads: 100000, kv_writes: 1000 };
-export const USAGE_SLOTS_BEIJING = [8 * 60 + 10, 14 * 60, 20 * 60]; // 08:10 / 14:00 / 20:00
+export const USAGE_SLOTS_BEIJING = [10 * 60, 15 * 60, 21 * 60]; // 10:00 / 15:00 / 21:00
 
 export function parseUsage(settings = {}) {
   try {

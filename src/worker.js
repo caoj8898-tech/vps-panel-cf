@@ -6,6 +6,9 @@
 // Report response keeps the exact shape agent.sh parses with sed:
 //   {"ok":true,"throttle":{"mode":...,"limit_mbps":...,"reset_day":...,
 //    "period":...,...},"update":{"agent_sha":"...","agent_url":"/dl/agent.sh"}}
+// Monitor master switch: when paused, report/pair replies tell agents to
+// sleep 1h between probes (requests ~zero), cron alerts/calibration stop,
+// and all archives/history/monthly data are retained for resume.
 // Agent self-update ported from old panel: update offered when the agent's
 // reported agent_sha differs from the embedded agent.sh (src/agent-sh.js);
 // agent downloads /dl/agent.sh with X-Agent-Token, verifies sha256 + bash
@@ -350,6 +353,15 @@ async function addEvent(db, serverId, kind, text, nowSec) {
 function alertsOf(settings) {
   try { return JSON.parse(settings.alerts || "{}"); } catch { return {}; }
 }
+export const MONITOR_PAUSED_SLEEP_SEC = 3600;
+export function monitorState(settings = {}) {
+  const paused = settings.monitor_paused === "1" || settings.monitor_paused === 1 || settings.monitor_paused === true;
+  return {
+    paused,
+    paused_at: paused ? Math.max(0, Math.trunc(num(settings.monitor_paused_at))) : 0,
+    sleep_sec: MONITOR_PAUSED_SLEEP_SEC,
+  };
+}
 
 // ---------- notify ----------
 export async function notify(settings, text, fetchFn = fetch) {
@@ -591,6 +603,7 @@ export function serverView(srv, st, monthly, sla, nowSec, idx, latestSha = "") {
   };
 }
 async function statePayload(db, settings, nowSec) {
+  const monitor = monitorState(settings);
   const servers = await getServers(db);
   const quota = computeQuota(settings, servers.length, nowSec);
   const stateRows = (await db.prepare("SELECT * FROM state").all()).results || [];
@@ -625,9 +638,10 @@ async function statePayload(db, settings, nowSec) {
       : slaFromMask(legacy[srv.id]?.mask || 0n, Math.floor(nowSec / 1800), legacy[srv.id]?.first || 0, nowSec, !!st?.last_ts);
     return serverView(srv, st, monthly, sla, nowSec, i, latestSha);
   });
+  if (monitor.paused) for (const v of views) { v.online = false; v.paused = true; }
   const events = ((await db.prepare("SELECT ts, server_id, kind, text FROM events ORDER BY ts DESC, id DESC LIMIT 30").all()).results || []);
-  const pairing = ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts LIMIT 50").all()).results || []);
-  return { servers: views, events, pairing, quota };
+  const pairing = monitor.paused ? [] : ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts LIMIT 50").all()).results || []);
+  return { servers: views, events, pairing, quota, monitor };
 }
 
 // ---------- history / compare ----------
@@ -745,6 +759,30 @@ async function compareApi(db, servers, metric, rangeKey, nowSec, quota) {
 
 // ---------- agent report ingestion ----------
 export async function handleReport(db, settings, srv, payload, nowSec, fetchFn = fetch, actualCount = 1) {
+  if (monitorState(settings).paused) {
+    // Do not ingest/write/alert while paused. Reply with the long-sleep
+    // directive so the agent probes only hourly; still offer agent
+    // self-update (old agents upgrade first, then sleep), and report the
+    // current throttle instruction so an old agent does not clear an
+    // active limit/cutoff just because monitoring is paused.
+    const pkey = periodKey(srv, nowSec);
+    const m = await db.prepare("SELECT rx_bytes, tx_bytes FROM monthly WHERE server_id = ? AND period = ?")
+      .bind(srv.id, pkey).first();
+    let pendRx = 0, pendTx = 0;
+    const st = await db.prepare("SELECT payload FROM state WHERE server_id = ?").bind(srv.id).first();
+    try {
+      const po = JSON.parse(st?.payload || "{}");
+      if (po._pend_period === pkey) { pendRx = num(po._pend_rx); pendTx = num(po._pend_tx); }
+    } catch { }
+    const latestSha = await agentSha();
+    const update = String(payload?.agent_sha || "") === latestSha
+      ? {} : { agent_sha: latestSha, agent_url: "/dl/agent.sh" };
+    return {
+      ok: true, paused: true, sleep_sec: MONITOR_PAUSED_SLEEP_SEC,
+      throttle: throttleInstruction(srv, nowSec, num(m?.rx_bytes) + pendRx, num(m?.tx_bytes) + pendTx),
+      update,
+    };
+  }
   const quota = computeQuota(settings, actualCount, nowSec);
   const rx = Math.trunc(num(payload.rx_total)), tx = Math.trunc(num(payload.tx_total));
   const prev = await db.prepare("SELECT * FROM state WHERE server_id = ?").bind(srv.id).first();
@@ -917,6 +955,11 @@ async function prunePairing(db, nowSec) {
 async function handlePair(req, db, settings, nowSec, fetchFn = fetch) {
   const { data, error } = await readJson(req);
   if (error) return json({ status: "error" }, error);
+  if (monitorState(settings).paused) {
+    // No pairing rows, alerts or token issue while paused; the agent
+    // probes hourly and pairing resumes automatically after unpause.
+    return json({ status: "paused", paused: true, sleep_sec: MONITOR_PAUSED_SLEEP_SEC });
+  }
   const ip = clientIp(req);
   const hitRow = await db.prepare("SELECT hits FROM pair_hits WHERE ip = ?").bind(ip).first();
   let hits = [];
@@ -1049,6 +1092,8 @@ async function exportData(db, settings, opts, nowSec) {
       quota_mode: normalizeQuotaSettings(settings).mode,
       quota_count_mode: normalizeQuotaSettings(settings).count_mode,
       quota_manual_count: normalizeQuotaSettings(settings).manual_count,
+      monitor_paused: monitorState(settings).paused ? "1" : "0",
+      monitor_paused_at: monitorState(settings).paused_at,
     },
     servers, monthly, bindings,
   };
@@ -1151,6 +1196,11 @@ export async function importData(db, data, nowSec) {
     if (settingsIn.quota_mode !== undefined) setS("quota_mode", qIn.mode);
     if (settingsIn.quota_count_mode !== undefined) setS("quota_count_mode", qIn.count_mode);
     if (settingsIn.quota_manual_count !== undefined) setS("quota_manual_count", qIn.manual_count);
+    if (settingsIn.monitor_paused !== undefined) {
+      const paused = settingsIn.monitor_paused === "1" || settingsIn.monitor_paused === 1 || settingsIn.monitor_paused === true;
+      setS("monitor_paused", paused ? "1" : "0");
+      setS("monitor_paused_at", paused ? Math.max(0, Math.trunc(num(settingsIn.monitor_paused_at))) : 0);
+    }
     if (settingsIn.alerts) {
       if (typeof settingsIn.alerts !== "object") return bad("导入字段 alerts 格式不对");
       setS("alerts", JSON.stringify(settingsIn.alerts));
@@ -1259,6 +1309,12 @@ export async function importData(db, data, nowSec) {
 export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetchFn = fetch) {
   const db = env.DB;
   const settings = await getSettings(db);
+  if (monitorState(settings).paused) {
+    // Master switch off: no offline/traffic/disk/expiry alerts, no usage
+    // calibration and no pruning writes. Data is retained as-is; the
+    // 2-minute cron invocation itself is the only remaining cost.
+    return { sent: [], usage: null, paused: true };
+  }
   const alerts = alertsOf(settings);
   const sent = [];
   const sentKeys = new Set(((await db.prepare("SELECT key FROM sent_alerts").all()).results || []).map((r) => r.key));
@@ -1351,7 +1407,7 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
       }
     }
   }
-  // Account usage calibration 3x/day Beijing (08:10/14:00/20:00) when
+  // Account usage calibration 3x/day Beijing (10:00/15:00/21:00) when
   // the read-only Analytics secret is configured. Failure keeps the
   // previous level (fail closed); no token = hard budgets only.
   let usageCheck = null;
@@ -1394,7 +1450,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
   const agentPath = path === "/api/report" || path === "/api/pair" ||
     path === "/dl/agent.sh" || path === "/dl/install-agent.sh";
   const settings = agentPath
-    ? await getSettings(db, ["alerts", "site_title", "quota_mode", "quota_count_mode", "quota_manual_count", "cf_usage"])
+    ? await getSettings(db, ["alerts", "site_title", "quota_mode", "quota_count_mode", "quota_manual_count", "cf_usage", "monitor_paused", "monitor_paused_at"])
     : await getSettings(db);
   // Optional first-password seeding from a Worker secret (documented in README).
   if (!agentPath && needsSetup(settings) && env.ADMIN_PASSWORD && settings.must_reset_password !== "1") {
@@ -1614,10 +1670,27 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
       bg_color: lightBgColor(settings.bg_color),
       dashboard_user: settings.dashboard_user || "admin",
       alerts: alertsOf(settings),
+      monitor: monitorState(settings),
       quota: computeQuota(settings, (await getServers(db)).length, nowSec),
       servers: await getServers(db),
       pairing: await (async () => { await prunePairing(db, nowSec); return ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts").all()).results || []); })(),
     });
+  }
+  if (path === "/api/settings/monitor" && method === "POST") {
+    const { data, error } = await readJson(req);
+    if (error) return json({ error: "请求格式不对" }, error);
+    if (typeof data.paused !== "boolean") return json({ error: "paused 必须是 true 或 false" }, 400);
+    const was = monitorState(settings);
+    if (data.paused !== was.paused) {
+      await setSetting(db, "monitor_paused", data.paused ? "1" : "0");
+      await setSetting(db, "monitor_paused_at", data.paused ? nowSec : 0);
+      settings.monitor_paused = data.paused ? "1" : "0";
+      settings.monitor_paused_at = data.paused ? String(nowSec) : "0";
+      await addEvent(db, "", "monitor", data.paused
+        ? "⏸ 监控已暂停：Agent 每小时探一次，告警和用量校准已停，数据保留"
+        : "▶️ 监控已恢复：Agent 最迟 1 小时内自动回来上报", nowSec);
+    }
+    return json({ ok: true, monitor: monitorState(settings) });
   }
   if (path === "/api/settings/quota" && method === "POST") {
     const { data, error } = await readJson(req);

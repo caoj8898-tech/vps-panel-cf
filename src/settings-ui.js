@@ -50,6 +50,13 @@ input[type=range]:disabled{opacity:.55}
 .qticks{display:flex;justify-content:space-between;color:#a7b0ba;font-size:13px;margin:2px 2px 6px}
 .qrow{display:flex;justify-content:space-between;gap:12px;padding:9px 0;font-size:15px}
 .qrow b{white-space:nowrap}
+.monitorbox{border:1px solid #bcd3f5;background:#f2f7ff;border-radius:12px;padding:14px;margin:0 0 12px}
+.monitorhead{display:flex;align-items:flex-start;justify-content:space-between;gap:14px}
+.monitortitle{font-size:16px;font-weight:700}.monitordesc{font-size:13px;color:#66788c;line-height:1.55;margin-top:4px}
+.monitorstate{font-size:13px;color:#8a97a5;text-align:right;margin-top:5px}
+.pausedbanner{display:none;border:1px solid #f0d9a8;background:#fff7e6;color:#7a5510;border-radius:12px;padding:12px 14px;margin:0 0 12px;line-height:1.6;font-size:14px}
+.pausedbanner.show{display:block}
+#q_controls.paused{opacity:.45}
 @media(prefers-color-scheme:dark){#install_card{background:#16233a!important;border-color:#2c4a7c!important}body{background:#000;color:#e5e5ea}.card{background:#1c1c1e;border-color:#38383a}input,select,textarea{background:#2c2c2e;border-color:#38383a;color:#fff}label{color:#aeaeb2}button.ghost{background:#1c1c1e}.srv{border-color:#38383a}}
 </style></head><body__BG_STYLE__><div class="wrap">
 <h1><a class="backbtn" href="/">‹ 返回</a> 设置</h1><div class="msg" id="msg"></div><div id="toast" role="status"></div>
@@ -80,6 +87,12 @@ input[type=range]:disabled{opacity:.55}
 <small>排序：在首页点「排序」拖动卡片即可，松手自动保存。</small></div>
 
 <div class="card"><h2>额度与数据密度</h2>
+<div class="monitorbox"><div class="monitorhead"><div><div class="monitortitle">监控总开关</div>
+<div class="monitordesc">关掉后暂停上报和告警，Agent 每小时只探一次，请求次数让给别的项目；机器和数据都保留，随时打开继续。</div></div>
+<div><label class="switch"><input type="checkbox" id="monitor_on" checked onchange="toggleMonitor(this)"><span class="track"></span><span class="knob"></span></label>
+<div class="monitorstate" id="monitor_state">开启中</div></div></div></div>
+<div class="pausedbanner" id="monitor_paused_banner"></div>
+<div id="q_controls">
 <div>服务器台数（自动 = 面板自己数；手动 = 拖滑条定台数）</div>
 <div class="seg" id="q_count_seg"><button id="q_auto" onclick="setQuotaCountMode('auto')">自动</button><button id="q_manual" onclick="setQuotaCountMode('manual')">手动滑条</button></div>
 <div class="qnum" id="q_num">10 <small>台</small></div>
@@ -100,7 +113,7 @@ input[type=range]:disabled{opacity:.55}
 <div class="qrow"><span>上次用量检查</span><b id="q_usage_at">-</b></div>
 <button onclick="saveQuota()">保存额度设置</button>
 <div class="msg" id="quota_msg"></div>
-<small>不管怎么选，后台都会把密度压在免费额度内（给账号里其他项目留了余量）；手动台数比实际少时按实际台数算，不会超。预计按首页每天看 4 小时、详情/对比看 1 小时估算。</small></div>
+<small>不管怎么选，后台都会把密度压在免费额度内（给账号里其他项目留了余量）；手动台数比实际少时按实际台数算，不会超。预计按首页每天看 4 小时、详情/对比看 1 小时估算。</small></div></div>
 
 <div class="card"><h2>外观</h2><div class="grid">
 <div><label>面板标题</label><input id="s_title"></div>
@@ -163,7 +176,7 @@ async function load(){
  document.getElementById("a_tg_chat").value=(a.telegram||{}).chat_id||"";
  document.getElementById("a_sckey").value=a.serverchan_sendkey||"";
  document.getElementById("a_webhook").value=a.webhook_url||"";
- renderPairing();renderServers();renderQuota(DATA.quota);
+ renderPairing();renderServers();renderMonitor(DATA.monitor);renderQuota(DATA.quota);
 }
 var lastCreatedId="";
 function pairTime(ts){if(!ts)return "";var d=new Date((Number(ts)+8*3600)*1000),p2=function(n){return String(n).padStart(2,"0");};return "申请于 "+p2(d.getUTCMonth()+1)+"-"+p2(d.getUTCDate())+" "+p2(d.getUTCHours())+":"+p2(d.getUTCMinutes())+"（北京时间）";}
@@ -234,6 +247,33 @@ async function saveServer(id){try{var body={name:v("f_name_"+id),country:v("f_co
 async function rotateToken(id){if(!confirm("换 Token 后旧 Token 立即失效，Agent 要重新绑定或改配置。确定？"))return;try{await api("/api/settings/servers/"+encodeURIComponent(id),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({rotate_token:true})});msg("Token 已更换");load();}catch(e){msg(e.message,1);}}
 async function deleteServer(id){if(!confirm("删除服务器 "+id+"？它的历史数据也会删。"))return;try{await api("/api/settings/servers/"+encodeURIComponent(id),{method:"DELETE"});msg("已删除 "+id);load();}catch(e){msg(e.message,1);}}
 
+function bjTime(ts){if(!ts)return "";var d=new Date((Number(ts)+8*3600)*1000),p2=function(n){return String(n).padStart(2,"0");};return p2(d.getUTCMonth()+1)+"月"+p2(d.getUTCDate())+"日 "+p2(d.getUTCHours())+":"+p2(d.getUTCMinutes());}
+function renderMonitor(m){
+ m=m||{paused:false,paused_at:0};
+ var on=!m.paused;
+ document.getElementById("monitor_on").checked=on;
+ document.getElementById("monitor_state").textContent=on?"开启中":"已暂停";
+ var banner=document.getElementById("monitor_paused_banner");
+ if(m.paused){
+  banner.innerHTML="<b>已暂停</b>"+(m.paused_at?" · 暂停于 "+bjTime(m.paused_at):"")+"<br>Agent 每小时只探一次有没有恢复（请求几乎归零），离线告警和用量校准已停。首页数据停在暂停前，打开总开关后 Agent 最迟 1 小时内自动回来；想立刻恢复也可以在机器上重启 Agent。";
+  banner.className="pausedbanner show";
+ }else{banner.innerHTML="";banner.className="pausedbanner";}
+ document.getElementById("q_controls").className=m.paused?"paused":"";
+}
+async function toggleMonitor(input){
+ var paused=!input.checked;
+ input.disabled=true;
+ try{
+  var d=await post("/api/settings/monitor",{paused:paused});
+  if(DATA)DATA.monitor=d.monitor;
+  renderMonitor(d.monitor);
+  msg(paused?"监控已暂停，Agent 将每小时探一次":"监控已恢复，Agent 最迟 1 小时内回来上报");
+ }catch(e){
+  input.checked=!paused;
+  msg("总开关切换失败："+e.message,1);
+ }
+ input.disabled=false;
+}
 var quotaSel={mode:"balanced",count_mode:"auto",manual_count:10};
 var quotaTimer=null;
 function fmtWan(n){return n>=10000?(Math.round(n/1000)/10)+" 万":String(n);}
@@ -265,7 +305,7 @@ function renderQuota(q){
   document.getElementById("q_usage_at").textContent=d.toISOString().slice(5,16).replace("T"," ")+"（北京时间）"+(u.error?" · 上次查询失败，保留原密度":"");
  }else{
   document.getElementById("q_usage").textContent="未校准（后台硬上限兜底）";
-  document.getElementById("q_usage_at").textContent="每天 08:10 / 14:00 / 20:00 自动检查";
+  document.getElementById("q_usage_at").textContent="每天 10:00 / 15:00 / 21:00 自动检查";
  }
 }
 function quotaPreview(){

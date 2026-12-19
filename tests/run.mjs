@@ -601,7 +601,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261219.2", "single VERSION constant is v20261219.2");
+    eq(VERSION, "v20261219.3", "single VERSION constant is v20261219.3");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -972,12 +972,21 @@ async function main() {
     ok(hot.history_interval_min > cool.history_interval_min || hot.home_refresh_sec > cool.home_refresh_sec, "calibration tightens density");
     ok(hot.within_budget, "calibrated quota within hard budgets");
     eq(hot.calibration.usage.requests, 45000, "quota carries usage for settings card");
-    // slots: init immediately, then 08:10/14:00/20:00 Beijing once each
+    // slots: init immediately, then 10:00/15:00/21:00 Beijing once each
+    // (08:00 is quota reset, so 08:10 was too early to judge pace)
     ok(dueUsageSlot(null, noonUtc).endsWith(":init"), "first calibration runs immediately");
-    const slot1400 = dueUsageSlot({ checked_at: noonUtc - 3600, slot: "x" }, noonUtc);
-    ok(slot1400 && slot1400.endsWith(":840"), "14:00 Beijing slot due");
-    eq(dueUsageSlot({ checked_at: noonUtc, slot: slot1400 }, noonUtc + 120), null, "slot runs once");
-    eq(dueUsageSlot({ checked_at: noonUtc }, noonUtc + 3600), null, "no check outside slots");
+    const bj = (h, m = 0) => Math.floor(Date.UTC(2026, 11, 19, h - 8, m, 0) / 1000);
+    const prevDay = { checked_at: bj(9), slot: "x" };
+    ok((dueUsageSlot(prevDay, bj(10)) || "").endsWith(":600"), "10:00 Beijing slot due");
+    const slot1500 = dueUsageSlot(prevDay, bj(15));
+    ok(slot1500 && slot1500.endsWith(":900"), "15:00 Beijing slot due");
+    ok((dueUsageSlot(prevDay, bj(21)) || "").endsWith(":1260"), "21:00 Beijing slot due");
+    eq(dueUsageSlot(prevDay, bj(8, 10)), null, "08:10 no longer a slot");
+    eq(dueUsageSlot(prevDay, bj(14)), null, "14:00 no longer a slot");
+    eq(dueUsageSlot(prevDay, bj(20)), null, "20:00 no longer a slot");
+    eq(dueUsageSlot({ checked_at: bj(15), slot: slot1500 }, bj(15) + 120), null, "slot runs once");
+    eq(dueUsageSlot({ checked_at: bj(15) }, bj(16)), null, "no check outside slots");
+    ok(SETTINGS_HTML.includes("每天 10:00 / 15:00 / 21:00 自动检查"), "settings shows new usage check times");
     // cron integration + failure keeps previous level
     const envU = makeEnv(); envU.CF_ANALYTICS_TOKEN = "tok";
     const { auth: authU } = await setupAdmin(envU, "UsagePass1!");
@@ -987,7 +996,7 @@ async function main() {
     eq(setU.json.quota.calibration.usage.reads, 2000000, "settings quota shows account usage");
     ok(SETTINGS_HTML.includes("今日全账号用量") && SETTINGS_HTML.includes("上次用量检查"), "settings card usage rows");
     const failFetch = async () => Response.json({ success: false }, { status: 500 });
-    const evening = Math.floor(Date.UTC(2026, 11, 19, 12, 0, 0) / 1000); // 20:00 Beijing
+    const evening = Math.floor(Date.UTC(2026, 11, 19, 13, 0, 0) / 1000); // 21:00 Beijing
     const cron2 = await runCron(envU, evening, failFetch);
     ok(cron2.usage.error, "failed calibration recorded");
     eq(cron2.usage.level, u.level, "failure keeps previous level (fail closed)");
@@ -996,6 +1005,77 @@ async function main() {
     const envN = makeEnv();
     const cron3 = await runCron(envN, noonUtc, async () => { throw new Error("should not fetch"); });
     eq(cron3.usage, null, "no token = no calibration call");
+  }
+  // --- monitor master switch (pause / resume) ---
+  {
+    ok(SETTINGS_HTML.includes("监控总开关") && SETTINGS_HTML.includes('id="monitor_on"') &&
+       SETTINGS_HTML.includes("已暂停") && SETTINGS_HTML.includes("每小时只探一次"),
+       "settings quota card top has Apple master switch + paused banner");
+    ok(DASHBOARD_HTML.includes("监控已暂停") && DASHBOARD_HTML.includes("恢复监控") &&
+       DASHBOARD_HTML.includes("pausedtag") && DASHBOARD_HTML.includes("/api/settings/monitor"),
+       "home paused banner + resume button + paused tag");
+    ok(AGENT_SH.includes("paused_sleep_from_resp") && AGENT_SH.includes("PAUSED_SLEEP") &&
+       AGENT_SH.includes('sleep "$NEXT_SLEEP"'), "agent long-sleep directive support embedded");
+    const envP = makeEnv(); envP.CF_ANALYTICS_TOKEN = "tok";
+    const { auth: authP } = await setupAdmin(envP, "PausePass1!");
+    const cP = await req(envP, "/api/settings/servers", { method: "POST", headers: authP, body: { id: "p1", name: "P1" } });
+    const tokP = cP.json.server.token;
+    await req(envP, "/api/report", { method: "POST", headers: { "X-Token": tokP }, body: agentPayload({ agent_sha: await agentSha() }) });
+    await req(envP, "/api/report", { method: "POST", headers: { "X-Token": tokP }, now: T0 + 60, body: agentPayload({ agent_sha: await agentSha(), rx_total: 1001000000, tx_total: 2001000000 }) });
+    const badPause = await req(envP, "/api/settings/monitor", { method: "POST", headers: authP, body: { paused: "yes" } });
+    eq(badPause.status, 400, "monitor switch rejects non-boolean");
+    const pause = await req(envP, "/api/settings/monitor", { method: "POST", headers: authP, now: T0 + 120, body: { paused: true } });
+    eq(pause.json.monitor.paused, true, "pause switch on");
+    eq(pause.json.monitor.paused_at, T0 + 120, "paused_at recorded");
+    eq(pause.json.monitor.sleep_sec, 3600, "paused sleep is hourly probe");
+    const setP = await req(envP, "/api/settings", { headers: authP, now: T0 + 120 });
+    eq(setP.json.monitor.paused, true, "settings API exposes monitor state");
+    const stPaused = await req(envP, "/api/state", { headers: authP, now: T0 + 120 });
+    eq(stPaused.json.monitor.paused, true, "state exposes paused monitor");
+    eq(stPaused.json.servers[0].online, false, "paused server not shown online");
+    eq(stPaused.json.servers[0].paused, true, "paused server flag for grey card");
+    eq(stPaused.json.servers[0].monthly.used, 1000000, "monthly data retained while paused");
+    // report while paused: directive only, no ingest/write/alert, update still offered
+    let fetchCalls = 0;
+    const countingFetch = async () => { fetchCalls++; throw new Error("no outbound while paused"); };
+    const repPaused = await req(envP, "/api/report", { method: "POST", headers: { "X-Token": tokP }, now: T0 + 180, fetchFn: countingFetch,
+      body: agentPayload({ agent_sha: "oldsha", rx_total: 1009000000, tx_total: 2009000000, ip: "198.51.100.7" }) });
+    eq(repPaused.json.paused, true, "paused report reply directive");
+    eq(repPaused.json.sleep_sec, 3600, "paused report sleep_sec hourly");
+    eq(repPaused.json.update.agent_url, "/dl/agent.sh", "paused report still offers agent update");
+    ok(repPaused.json.throttle && repPaused.json.throttle.mode === "none", "paused report keeps throttle instruction shape");
+    const lastTs = envP.DB.db.prepare("SELECT last_ts FROM state WHERE server_id='p1'").get().last_ts;
+    eq(lastTs, T0 + 60, "paused report not ingested (last_ts unchanged)");
+    eq(fetchCalls, 0, "paused report sends no alerts");
+    // pairing while paused: no row, no alert, hourly probe
+    const pairPaused = await req(envP, "/api/pair", { method: "POST", now: T0 + 180, fetchFn: countingFetch,
+      body: { agent_id: "agent-paused-1", hostname: "newbox" } });
+    eq(pairPaused.json.status, "paused", "pairing paused status");
+    eq(pairPaused.json.sleep_sec, 3600, "pairing paused sleep hourly");
+    eq(envP.DB.db.prepare("SELECT COUNT(*) AS c FROM pairing").get().c, 0, "no pairing row while paused");
+    eq(fetchCalls, 0, "paused pairing sends no alert");
+    // cron while paused: no alerts, no calibration, no prune writes
+    envP.DB.db.prepare("INSERT OR IGNORE INTO history (server_id, ts, cpu_pct) VALUES ('p1', ?, 1)").run(T0 - 40 * 86400);
+    const cronPaused = await runCron(envP, T0 + 3600, countingFetch);
+    eq(cronPaused.paused, true, "cron reports paused");
+    eq(cronPaused.usage, null, "cron calibration off while paused");
+    eq(cronPaused.sent.length, 0, "cron alerts off while paused");
+    eq(fetchCalls, 0, "paused cron makes no outbound calls");
+    eq(envP.DB.db.prepare("SELECT COUNT(*) AS c FROM history WHERE ts < ?").get(T0 - 35 * 86400).c, 1, "paused cron does not prune retained data");
+    // export carries pause state
+    const expP = await req(envP, "/api/settings/export", { headers: authP, now: T0 + 3600 });
+    eq(expP.json.settings.monitor_paused, "1", "export carries monitor_paused");
+    // resume: normal reporting returns, data intact
+    const resume = await req(envP, "/api/settings/monitor", { method: "POST", headers: authP, now: T0 + 3700, body: { paused: false } });
+    eq(resume.json.monitor.paused, false, "resume switch off");
+    eq(resume.json.monitor.paused_at, 0, "paused_at cleared on resume");
+    const repAfter = await req(envP, "/api/report", { method: "POST", headers: { "X-Token": tokP }, now: T0 + 3760,
+      body: agentPayload({ agent_sha: await agentSha(), rx_total: 1010000000, tx_total: 2010000000 }) });
+    ok(!repAfter.json.paused, "report after resume is normal");
+    const stAfter = await req(envP, "/api/state", { headers: authP, now: T0 + 3760 });
+    eq(stAfter.json.monitor.paused, false, "state monitor resumed");
+    eq(stAfter.json.servers[0].online, true, "server online again after resume report");
+    ok(stAfter.json.servers[0].monthly.used >= 1000000, "monthly data survived pause/resume");
   }
 console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
