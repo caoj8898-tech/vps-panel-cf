@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, VERSION, importData, siteTitle } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -601,7 +601,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261219.5", "single VERSION constant is v20261219.5");
+    eq(VERSION, "v20261219.6", "single VERSION constant is v20261219.6");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1101,18 +1101,63 @@ async function main() {
     eq(stWait.json.monitor.fresh_pending, true, "state still waiting for second agent");
     await req(envP, "/api/report", { method: "POST", headers: { "X-Token": tokP2 }, now: T0 + 4320, fetchFn: pushFetch,
       body: agentPayload({ agent_sha: shaNow, rx_total: 1001000000, tx_total: 2001000000 }) });
-    eq(pushes.length, 2, "fresh push sent once via Telegram + ServerChan");
-    ok(pushes.some((x) => x.url.includes("api.telegram.org")), "fresh push via Telegram");
+    eq(pushes.length, 1, "fresh push sent once (ServerChan primary within daily 5)");
     ok(pushes.some((x) => x.url.includes("sctapi.ftqq.com")), "fresh push via ServerChan");
     ok(pushes.every((x) => decodeURIComponent(x.body).includes("监控已恢复，数据已是最新")), "fresh push text");
     await req(envP, "/api/report", { method: "POST", headers: { "X-Token": tokP }, now: T0 + 4380, fetchFn: pushFetch,
       body: agentPayload({ agent_sha: shaNow, rx_total: 1012000000, tx_total: 2012000000 }) });
     await req(envP, "/api/state", { headers: authP, now: T0 + 4380, fetchFn: pushFetch });
-    eq(pushes.length, 2, "fresh push not repeated on later reports/state");
+    eq(pushes.length, 1, "fresh push not repeated on later reports/state");
     const stFresh = await req(envP, "/api/state", { headers: authP, now: T0 + 4380 });
     eq(stFresh.json.monitor.fresh_at, T0 + 4320, "fresh_at is when last agent reported");
     const expFresh = await req(envP, "/api/settings/export", { headers: authP, now: T0 + 4380 });
     eq(expFresh.json.settings.monitor_resume_fresh_at, T0 + 4320, "export carries fresh_at (no re-push after import)");
+  }
+  // --- alert routing: ServerChan first 5/day, then Telegram ---
+  {
+    ok(SETTINGS_HTML.includes("今日方糖已用") && SETTINGS_HTML.includes("第 6 条起走 Telegram"),
+       "settings shows ServerChan daily usage + routing rule");
+    const envR = makeEnv();
+    const { auth: authR } = await setupAdmin(envR, "RoutePass1!");
+    await req(envR, "/api/settings/alerts", { method: "POST", headers: authR,
+      body: { enabled: true, telegram: { bot_token: "tok", chat_id: "42" }, serverchan_sendkey: "sck" } });
+    const calls = [];
+    const cap = async (url) => { calls.push(String(url)); return { ok: true }; };
+    const stR = { site_title: "Boss j的服务器cf", alerts: JSON.stringify({ enabled: true, telegram: { bot_token: "tok", chat_id: "42" }, serverchan_sendkey: "sck" }) };
+    for (let i = 0; i < 7; i++) await notify(stR, "告警" + i, cap, { db: envR.DB, nowSec: T0 + i * 60 });
+    eq(calls.filter((u) => u.includes("sctapi")).length, 5, "first 5 alerts via ServerChan");
+    eq(calls.filter((u) => u.includes("telegram")).length, 2, "6th+ alerts via Telegram only");
+    eq(serverchanDaily(stR, T0).used, 5, "ServerChan daily count = 5");
+    const setR = await req(envR, "/api/settings", { headers: authR, now: T0 + 600 });
+    eq(setR.json.serverchan_today.used, 5, "settings API shows today ServerChan used 5/5");
+    eq(setR.json.serverchan_today.limit, 5, "settings API ServerChan limit 5");
+    // next Beijing day resets
+    eq(serverchanDaily(stR, T0 + 86400).used, 0, "ServerChan count resets next Beijing day");
+    const calls2 = [];
+    await notify(stR, "新一天", async (u) => { calls2.push(String(u)); return { ok: true }; }, { db: envR.DB, nowSec: T0 + 86400 });
+    ok(calls2.length === 1 && calls2[0].includes("sctapi"), "next day back to ServerChan");
+    // only ServerChan: always used even past 5
+    const stSc = { alerts: JSON.stringify({ enabled: true, serverchan_sendkey: "sck" }),
+      serverchan_daily: JSON.stringify({ date: "2026-12-18", count: 9 }) };
+    const c3 = [];
+    await notify(stSc, "只有方糖", async (u) => { c3.push(String(u)); return { ok: true }; }, { db: envR.DB, nowSec: T0 });
+    ok(c3.length === 1 && c3[0].includes("sctapi"), "only ServerChan configured: always ServerChan");
+    // only Telegram
+    const stTg = { alerts: JSON.stringify({ enabled: true, telegram: { bot_token: "tok", chat_id: "42" } }) };
+    const c4 = [];
+    await notify(stTg, "只有TG", async (u) => { c4.push(String(u)); return { ok: true }; }, { db: envR.DB, nowSec: T0 });
+    ok(c4.length === 1 && c4[0].includes("telegram"), "only Telegram configured: always Telegram");
+    // ServerChan failure inside quota falls back to Telegram, not counted
+    const stFail = { alerts: JSON.stringify({ enabled: true, telegram: { bot_token: "tok", chat_id: "42" }, serverchan_sendkey: "sck" }) };
+    const c5 = [];
+    const resFail = await notify(stFail, "方糖挂了", async (u) => { c5.push(String(u)); return { ok: String(u).includes("telegram") }; }, { db: envR.DB, nowSec: T0 });
+    ok(c5.length === 2 && resFail.ok.includes("Telegram"), "ServerChan failure falls back to Telegram");
+    eq(serverchanDaily(stFail, T0).used, 0, "failed ServerChan send not counted");
+    // test push hits all channels and counts ServerChan
+    const c6 = [];
+    await notify(stFail, "测试", async (u) => { c6.push(String(u)); return { ok: true }; }, { db: envR.DB, nowSec: T0, allChannels: true });
+    eq(c6.length, 2, "test push sends to all configured channels");
+    eq(serverchanDaily(stFail, T0).used, 1, "test push ServerChan counts toward daily 5");
   }
 console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

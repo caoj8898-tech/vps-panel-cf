@@ -373,16 +373,37 @@ export function monitorState(settings = {}) {
 }
 
 // ---------- notify ----------
-export async function notify(settings, text, fetchFn = fetch) {
+// Alert routing: ServerChan (方糖) free tier is ~5/day, so when both
+// ServerChan and Telegram are configured, the first 5 alerts each Beijing
+// day go via ServerChan only, from the 6th on via Telegram only. With
+// only one of them configured, that one is always used. Webhook always
+// receives. ServerChan sends are counted per Beijing day in settings
+// (serverchan_daily); only successful sends count. If ServerChan fails
+// inside its 5, fall back to Telegram so the alert is not lost.
+export const SERVERCHAN_DAILY_LIMIT = 5;
+export function serverchanDaily(settings = {}, nowSec = Math.floor(Date.now() / 1000)) {
+  const date = beijingDateStr(nowSec);
+  let used = 0;
+  try {
+    const d = JSON.parse(settings.serverchan_daily || "{}");
+    if (d && d.date === date) used = Math.max(0, Math.trunc(num(d.count)));
+  } catch { }
+  return { date, used, limit: SERVERCHAN_DAILY_LIMIT };
+}
+export async function notify(settings, text, fetchFn = fetch, opts = {}) {
   const alerts = alertsOf(settings);
-  // Prefix the panel title so several panels sharing one Telegram bot/chat
-  // (or webhook) are distinguishable. Internal events keep the raw text.
   const title = siteTitle(settings);
   if (!String(text).startsWith(`[${title}]`)) text = `[${title}] ${text}`;
   const channels = [], failed = [];
   const tg = alerts.telegram || {};
-  if (tg.bot_token && tg.chat_id) {
-    /* Telegram pushed on success below */
+  const hasTg = !!(tg.bot_token && tg.chat_id);
+  const hasSc = !!alerts.serverchan_sendkey;
+  const nowSec = Math.trunc(num(opts.nowSec)) || Math.floor(Date.now() / 1000);
+  const daily = serverchanDaily(settings, nowSec);
+  const all = opts.allChannels === true; // test push: verify every channel
+  let useSc = hasSc && (all || !hasTg || daily.used < SERVERCHAN_DAILY_LIMIT);
+  let useTg = hasTg && (all || !hasSc || daily.used >= SERVERCHAN_DAILY_LIMIT);
+  const sendTg = async () => {
     try {
       const r = await fetchFn(`https://api.telegram.org/bot${tg.bot_token}/sendMessage`, {
         method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -390,20 +411,29 @@ export async function notify(settings, text, fetchFn = fetch) {
       });
       if (r && r.ok) channels.push("Telegram"); else failed.push("Telegram");
     } catch { failed.push("Telegram"); }
-  }
-  if (alerts.serverchan_sendkey) {
-    /* Server酱 pushed on success below */
+  };
+  if (useSc) {
+    let scOk = false;
     try {
       const [first, ...rest] = text.split("\n");
       const r = await fetchFn(`https://sctapi.ftqq.com/${alerts.serverchan_sendkey}.send`, {
         method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ title: first, desp: rest.join("\n") || first }).toString(),
       });
-      if (r && r.ok) channels.push("Server酱"); else failed.push("Server酱");
+      if (r && r.ok) { channels.push("Server酱"); scOk = true; } else failed.push("Server酱");
     } catch { failed.push("Server酱"); }
+    if (scOk) {
+      daily.used += 1;
+      settings.serverchan_daily = JSON.stringify({ date: daily.date, count: daily.used });
+      if (opts.db) {
+        try { await setSetting(opts.db, "serverchan_daily", settings.serverchan_daily); } catch { }
+      }
+    } else if (hasTg && !useTg) {
+      useTg = true; // ServerChan failed inside its quota: Telegram fallback
+    }
   }
+  if (useTg) await sendTg();
   if (alerts.webhook_url) {
-    /* Webhook pushed on success below */
     try {
       const r = await fetchFn(alerts.webhook_url, {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -412,7 +442,7 @@ export async function notify(settings, text, fetchFn = fetch) {
       if (r && r.ok) channels.push("Webhook"); else failed.push("Webhook");
     } catch { failed.push("Webhook"); }
   }
-  return { ok: channels, failed };
+  return { ok: channels, failed, serverchan_today: daily };
 }
 
 // After pause -> resume, once every enabled agent (bound, or has reported
@@ -436,7 +466,7 @@ export async function maybeResumeFresh(db, settings, nowSec, fetchFn = fetch) {
   if (!num(claim?.meta?.changes)) return false;
   settings.monitor_resume_fresh_at = String(nowSec);
   const msg = `✅ 监控已恢复，数据已是最新（更新于 ${beijingTimeStr(nowSec)}，全部 ${enabled.length} 台已上报）`;
-  if (alertsOf(settings).enabled !== false) await notify(settings, msg, fetchFn);
+  if (alertsOf(settings).enabled !== false) await notify(settings, msg, fetchFn, { db, nowSec });
   await addEvent(db, "", "monitor", msg, nowSec);
   return true;
 }
@@ -495,7 +525,7 @@ async function noteLoginFail(db, settings, ip, nowSec, fetchFn) {
     alerted = nowSec;
     await db.prepare("UPDATE login_fails SET alerted_ts = ? WHERE ip = ?").bind(alerted, ip).run();
     const msg = `🔐 登录告警：有人从 ${ip} 连续 ${fails.length} 次输错面板密码（10 分钟内），请留意`;
-    if (alertsOf(settings).enabled !== false) await notify(settings, msg, fetchFn);
+    if (alertsOf(settings).enabled !== false) await notify(settings, msg, fetchFn, { db, nowSec });
     await addEvent(db, "", "login", msg, nowSec);
   }
   return fails.length;
@@ -917,7 +947,7 @@ export async function handleReport(db, settings, srv, payload, nowSec, fetchFn =
   }
   if (srvChanged) await saveServer(db, srv);
   if (ipMsg) {
-    if (alertsOf(settings).enabled !== false) await notify(settings, ipMsg, fetchFn);
+    if (alertsOf(settings).enabled !== false) await notify(settings, ipMsg, fetchFn, { db, nowSec });
     await addEvent(db, srv.id, "ip", ipMsg, nowSec);
   }
 
@@ -1028,7 +1058,7 @@ async function handlePair(req, db, settings, nowSec, fetchFn = fetch) {
     // New pairing request: push an alert so a stranger applying unseen is
     // noticed. Repeat polls from the same agent_id do not re-alert.
     const msg = `🔗 新的 Agent 待绑定申请：主机名 ${hostname}，IP ${ip}。如是你刚装的机器，去设置页核对后批准；不是就拒绝。申请 30 分钟后自动过期。`;
-    if (alertsOf(settings).enabled !== false) await notify(settings, msg, fetchFn);
+    if (alertsOf(settings).enabled !== false) await notify(settings, msg, fetchFn, { db, nowSec });
     await addEvent(db, "", "pairing", msg, nowSec);
   }
   return json({ status: "pending" });
@@ -1133,6 +1163,7 @@ async function exportData(db, settings, opts, nowSec) {
       monitor_paused_at: monitorState(settings).paused_at,
       monitor_resumed_at: monitorState(settings).resumed_at,
       monitor_resume_fresh_at: monitorState(settings).fresh_at,
+      serverchan_daily: settings.serverchan_daily || "",
     },
     servers, monthly, bindings,
   };
@@ -1241,6 +1272,7 @@ export async function importData(db, data, nowSec) {
       setS("monitor_paused_at", paused ? Math.max(0, Math.trunc(num(settingsIn.monitor_paused_at))) : 0);
       setS("monitor_resumed_at", paused ? 0 : Math.max(0, Math.trunc(num(settingsIn.monitor_resumed_at))));
       setS("monitor_resume_fresh_at", paused ? 0 : Math.max(0, Math.trunc(num(settingsIn.monitor_resume_fresh_at))));
+      if (settingsIn.serverchan_daily !== undefined) setS("serverchan_daily", String(settingsIn.serverchan_daily || ""));
     }
     if (settingsIn.alerts) {
       if (typeof settingsIn.alerts !== "object") return bad("导入字段 alerts 格式不对");
@@ -1361,7 +1393,7 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
   const sentKeys = new Set(((await db.prepare("SELECT key FROM sent_alerts").all()).results || []).map((r) => r.key));
   async function alertOnce(key, serverId, kind, msg) {
     if (sentKeys.has(key)) return false;
-    const res = await notify(settings, msg, fetchFn);
+    const res = await notify(settings, msg, fetchFn, { db, nowSec });
     if (res.failed.length && !res.ok.length) return false; // retry next cron
     await db.prepare("INSERT OR IGNORE INTO sent_alerts (key, ts) VALUES (?, ?)").bind(key, nowSec).run();
     sentKeys.add(key);
@@ -1415,7 +1447,7 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
       } else if (lastTs) {
         if (sentKeys.has(okey)) {
           const msg = `🟢 已恢复：${name} 重新上线`;
-          await notify(settings, msg, fetchFn);
+          await notify(settings, msg, fetchFn, { db, nowSec });
           await db.prepare("DELETE FROM sent_alerts WHERE key = ?").bind(okey).run();
           sentKeys.delete(okey);
           await addEvent(db, srv.id, "online", msg, nowSec);
@@ -1491,7 +1523,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
   const agentPath = path === "/api/report" || path === "/api/pair" ||
     path === "/dl/agent.sh" || path === "/dl/install-agent.sh";
   const settings = agentPath
-    ? await getSettings(db, ["alerts", "site_title", "quota_mode", "quota_count_mode", "quota_manual_count", "cf_usage", "monitor_paused", "monitor_paused_at", "monitor_resumed_at", "monitor_resume_fresh_at"])
+    ? await getSettings(db, ["alerts", "site_title", "quota_mode", "quota_count_mode", "quota_manual_count", "cf_usage", "monitor_paused", "monitor_paused_at", "monitor_resumed_at", "monitor_resume_fresh_at", "serverchan_daily"])
     : await getSettings(db);
   // Optional first-password seeding from a Worker secret (documented in README).
   if (!agentPath && needsSetup(settings) && env.ADMIN_PASSWORD && settings.must_reset_password !== "1") {
@@ -1711,6 +1743,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
       bg_color: lightBgColor(settings.bg_color),
       dashboard_user: settings.dashboard_user || "admin",
       alerts: alertsOf(settings),
+      serverchan_today: serverchanDaily(settings, nowSec),
       monitor: monitorState(settings),
       quota: computeQuota(settings, (await getServers(db)).length, nowSec),
       servers: await getServers(db),
@@ -1802,7 +1835,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     return json({ ok: true, alerts });
   }
   if (path === "/api/settings/alerts/test" && method === "POST") {
-    const res = await notify(settings, "✅ vps-panel-cf 测试推送：告警通道配置成功", fetchFn);
+    const res = await notify(settings, "✅ vps-panel-cf 测试推送：告警通道配置成功", fetchFn, { db, nowSec, allChannels: true });
     if (!res.ok.length && !res.failed.length) return json({ ok: false, error: "还没配置任何推送通道，先填 Telegram/Server酱/Webhook 并保存", channels: [], failed: [] }, 400);
     return json({ ok: res.failed.length === 0, channels: res.ok, failed: res.failed,
       ...(res.failed.length ? { error: `这些通道发送失败：${res.failed.join("、")}，检查 Token/地址` } : {}) },

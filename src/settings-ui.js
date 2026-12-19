@@ -129,9 +129,9 @@ input[type=range]:disabled{opacity:.55}
 <div><label>流量阈值 %（逗号分隔）</label><input id="a_thresholds" value="80,90,100"></div>
 <div><label>Telegram Bot Token</label><input id="a_tg_token" autocomplete="off"></div>
 <div><label>Telegram Chat ID</label><input id="a_tg_chat"></div>
-<div><label>Server酱 SendKey</label><input id="a_sckey" autocomplete="off"></div>
+<div><label>Server酱 SendKey（方糖）</label><input id="a_sckey" autocomplete="off"><small id="a_sc_today">今日方糖已用 0/5</small></div>
 <div><label>通用 Webhook 地址</label><input id="a_webhook" placeholder="https://…"></div>
-</div><button onclick="saveAlerts()">保存告警设置</button><button class="ghost" onclick="testAlerts()">发送测试推送</button></div>
+</div><small>推送顺序：方糖和 Telegram 都配了时，每天（北京时间）前 5 条走方糖，第 6 条起走 Telegram；只配一个就一直用那个。测试推送会发到所有已配通道，方糖那条也计入今日次数。</small><br><button onclick="saveAlerts()">保存告警设置</button><button class="ghost" onclick="testAlerts()">发送测试推送</button></div>
 
 <div class="card"><h2>登录账号</h2><div class="grid">
 <div><label>用户名</label><input id="p_user"></div>
@@ -176,6 +176,7 @@ async function load(){
  document.getElementById("a_tg_chat").value=(a.telegram||{}).chat_id||"";
  document.getElementById("a_sckey").value=a.serverchan_sendkey||"";
  document.getElementById("a_webhook").value=a.webhook_url||"";
+ var sc=DATA.serverchan_today||{used:0,limit:5};document.getElementById("a_sc_today").textContent="今日方糖已用 "+sc.used+"/"+sc.limit+(sc.used>=sc.limit?"，今天后面的告警走 Telegram":"");
  renderPairing();renderServers();renderMonitor(DATA.monitor);renderQuota(DATA.quota);
 }
 var lastCreatedId="";
@@ -333,7 +334,7 @@ async function saveQuota(){
  }catch(e){msg(e.message,1);}
 }
 async function saveAlerts(){try{await post("/api/settings/alerts",{enabled:c("a_enabled"),offline_minutes:Number(v("a_offline")||5),traffic_thresholds:v("a_thresholds").split(",").map(function(x){return Number(x.trim());}).filter(function(x){return x>0;}),telegram:{bot_token:v("a_tg_token").trim(),chat_id:v("a_tg_chat").trim()},serverchan_sendkey:v("a_sckey").trim(),webhook_url:v("a_webhook").trim()});msg("告警设置已保存");}catch(e){msg(e.message,1);}}
-async function testAlerts(){try{msg("正在发送测试推送…");var d=await post("/api/settings/alerts/test",{});if(d.error)throw new Error(d.error);msg("测试推送已发送："+(d.channels.join("、")||"没有配置任何通道"));}catch(e){msg("测试推送失败："+e.message,1);}}
+async function testAlerts(){try{msg("正在发送测试推送…");var d=await post("/api/settings/alerts/test",{});if(d.error)throw new Error(d.error);load();msg("测试推送已发送："+(d.channels.join("、")||"没有配置任何通道"));}catch(e){msg("测试推送失败："+e.message,1);}}
 function effBg(c){var m=/^#([0-9a-fA-F]{6})$/.exec(c||"");if(!m)return"#eef1f4";var n=parseInt(m[1],16);function lin(x){x/=255;return x<=0.03928?x/12.92:Math.pow((x+0.055)/1.055,2.4);}var lum=0.2126*lin(n>>16&255)+0.7152*lin(n>>8&255)+0.0722*lin(n&255);return lum>0.3?c:"#eef1f4";}
 function previewBg(c){if(document.documentElement.getAttribute("data-theme")!=="dark")document.body.style.background=effBg(c);}
 async function saveAppearance(){try{await post("/api/settings/appearance",{site_title:v("s_title"),bg_color:v("s_bg")});if(document.documentElement.getAttribute("data-theme")!=="dark")document.body.style.background=effBg(v("s_bg"));document.documentElement.style.setProperty("--panel-bg",effBg(v("s_bg")));document.getElementById("s_bg").value=effBg(v("s_bg"));var m=document.getElementById("appearance_msg");if(m){m.textContent="外观已保存，背景已生效";m.className="msg";}msg("外观已保存，背景已生效");}catch(e){var m2=document.getElementById("appearance_msg");if(m2){m2.textContent="保存失败："+e.message;m2.className="msg err";}msg(e.message,1);}}
