@@ -143,9 +143,8 @@ export function cleanCreated(v, nowSec = Math.floor(Date.now() / 1000)) {
   return s;
 }
 export function aliveDays(srv, nowSec = Math.floor(Date.now() / 1000)) {
-  if (srv?.server_type !== undefined || srv?.id || srv?.name) {
-    if (!isOracleType(srv)) return null;
-  } else if (!srv?.show_alive) return null;
+  if (!srv?.show_alive) return null;
+  if ((srv?.server_type !== undefined || srv?.id || srv?.name) && !isOracleType(srv)) return null;
   const s = cleanCreated(srv.created_manual, nowSec) || cleanCreated(srv.created, nowSec);
   if (!s) return null;
   const [y, m, d] = s.split("-").map(Number);
@@ -686,8 +685,8 @@ export function serverView(srv, st, monthly, sla, nowSec, idx, latestSha = "") {
     server_type: serverType(srv),
     // Oracle alive days freeze at the last report while offline.
     alive_days: isOracleType(srv) ? aliveDays(srv, lastTs && nowSec - lastTs > 150 ? lastTs : nowSec) : null,
-    online_sec: isOracleType(srv) ? null : onlineSeconds(srv, p, nowSec),
-    online_days: isOracleType(srv) ? null : onlineDays(srv, p, nowSec),
+    online_sec: isOracleType(srv) || !srv.show_alive ? null : onlineSeconds(srv, p, nowSec),
+    online_days: isOracleType(srv) || !srv.show_alive ? null : onlineDays(srv, p, nowSec),
     throttle: throttleInstruction(srv, nowSec, m.rx, m.tx),
     throttle_applied: p.throttle_state || "",
     agent_sha: p.agent_sha || "", agent_latest_sha: latestSha,
@@ -1139,6 +1138,7 @@ function normalizeServerInput(body, existing = {}) {
       // Consumed by the PUT handler, which writes it into the state
       // payload accumulator; accumulation continues from this value.
       srv._online_manual_sec = days * 86400;
+      srv.show_alive = true;
     }
   }
   if (body.created_manual !== undefined) srv.created_manual = cleanCreated(body.created_manual) || "";

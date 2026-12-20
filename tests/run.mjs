@@ -601,7 +601,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261220.1", "single VERSION constant is v20261220.1");
+    eq(VERSION, "v20261220.2", "single VERSION constant is v20261220.2");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1187,7 +1187,7 @@ async function main() {
     const c1 = await req(envD, "/api/settings/servers", { method: "POST", headers: authD,
       body: { id: "oracle-osaka", name: "Oracle Osaka", expire_date: "2027-01-01", created_manual: "2026-10-02" } });
     const c2 = await req(envD, "/api/settings/servers", { method: "POST", headers: authD,
-      body: { id: "dd", name: "DediRock", expire_date: "2027-01-15", reset_day: 1 } });
+      body: { id: "dd", name: "DediRock", expire_date: "2027-01-15", reset_day: 1, show_alive: true } });
     const tokO = c1.json.server.token, tokD = c2.json.server.token;
     await req(envD, "/api/report", { method: "POST", headers: { "X-Token": tokO }, body: agentPayload() });
     await req(envD, "/api/report", { method: "POST", headers: { "X-Token": tokD }, body: agentPayload({ os: "Debian 12" }) });
@@ -1220,6 +1220,21 @@ async function main() {
     // created_manual is derived from real today, so just check it was set
     const setD = await req(envD, "/api/settings", { headers: authD });
     ok(!!setD.json.servers.find((x) => x.id === "oracle-osaka").created_manual, "manual alive days sets created_manual");
+    // show_alive toggle: home respects it for both, PUT persists
+    ok(SETTINGS_HTML.includes("function toggleAlive") && SETTINGS_HTML.includes("显示存活 / 在线天数"), "alive toggle auto-saves");
+    await req(envD, "/api/settings/servers/dd", { method: "PUT", headers: authD, body: { show_alive: false } });
+    await req(envD, "/api/settings/servers/oracle-osaka", { method: "PUT", headers: authD, body: { show_alive: false } });
+    st = await req(envD, "/api/state", { headers: authD, now: T0 + 86460 });
+    eq(st.json.servers.find((x) => x.id === "dd").online_sec, null, "toggle off hides online days");
+    eq(st.json.servers.find((x) => x.id === "oracle-osaka").alive_days, null, "toggle off hides alive days");
+    let setT = await req(envD, "/api/settings", { headers: authD });
+    eq(setT.json.servers.find((x) => x.id === "dd").show_alive, false, "toggle off persisted");
+    await req(envD, "/api/settings/servers/dd", { method: "PUT", headers: authD, body: { show_alive: true } });
+    await req(envD, "/api/settings/servers/oracle-osaka", { method: "PUT", headers: authD, body: { show_alive: true } });
+    setT = await req(envD, "/api/settings", { headers: authD });
+    eq(setT.json.servers.find((x) => x.id === "dd").show_alive, true, "toggle on persisted (no reset)");
+    st = await req(envD, "/api/state", { headers: authD, now: T0 + 86460 });
+    eq(st.json.servers.find((x) => x.id === "dd").online_sec, 18 * 86400 + 60, "toggle back on shows accumulated online again");
     // cycle rollover clears online accumulation (reset_day=1, next month)
     const feb = Math.floor(Date.UTC(2027, 1, 1, 4, 0, 0) / 1000);
     await req(envD, "/api/report", { method: "POST", headers: { "X-Token": tokD }, now: feb, body: agentPayload({ os: "Debian 12" }) });
