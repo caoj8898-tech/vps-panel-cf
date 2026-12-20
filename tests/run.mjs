@@ -1179,7 +1179,7 @@ async function main() {
     ok(DASHBOARD_HTML.includes("function osIcon") && DASHBOARD_HTML.includes("#e95420") && DASHBOARD_HTML.includes("#d70a53"), "os icons ubuntu/debian embedded svg");
     ok(DASHBOARD_HTML.indexOf("osIcon(s.os)") < DASHBOARD_HTML.indexOf("esc(s.os) + avHtml"), "os icon before os text (A版)");
     ok(DASHBOARD_HTML.includes("expTag + daysTag"), "expiry pill before days pill");
-    ok(DASHBOARD_HTML.includes("archBadge") && DASHBOARD_HTML.includes(">ARM</span>") && DASHBOARD_HTML.includes(">AMD</span>"), "oracle ARM/AMD badge");
+    ok(DASHBOARD_HTML.includes("esc(s.name) + '</span>' + archBadge"), "oracle ARM/AMD badge after server name");
     ok(SETTINGS_HTML.includes("服务器类型") && SETTINGS_HTML.includes("存活 / 在线天数（手动改"), "settings type + manual days");
 
     const envD = makeEnv();
