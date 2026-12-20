@@ -81,7 +81,8 @@ async function main() {
   // --- alive days ---
   {
     eq(aliveDays({ show_alive: true, created_manual: "2026-10-02" }, T0), 78, "alive days manual 2026-10-02 -> 78 on 2026-12-18");
-    eq(aliveDays({ show_alive: false, created_manual: "2026-10-02" }, T0), null, "alive hidden when toggle off");
+    eq(aliveDays({ show_alive: false, show_alive_set: true, created_manual: "2026-10-02" }, T0), null, "alive hidden when toggle off");
+    eq(aliveDays({ show_alive: false, created_manual: "2026-10-02" }, T0), 78, "legacy unset toggle defaults show");
     eq(aliveDays({ show_alive: true, created_manual: "", created: "2026-12-18" }, T0), 1, "alive day 1 on creation day");
     eq(aliveDays({ show_alive: true, created_manual: "2999-01-01" }, T0), null, "alive rejects future date");
   }
@@ -601,7 +602,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261220.2", "single VERSION constant is v20261220.2");
+    eq(VERSION, "v20261220.3", "single VERSION constant is v20261220.3");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1235,6 +1236,28 @@ async function main() {
     eq(setT.json.servers.find((x) => x.id === "dd").show_alive, true, "toggle on persisted (no reset)");
     st = await req(envD, "/api/state", { headers: authD, now: T0 + 86460 });
     eq(st.json.servers.find((x) => x.id === "dd").online_sec, 18 * 86400 + 60, "toggle back on shows accumulated online again");
+    // per-server isolation: turning dd off must not hide oracle
+    await req(envD, "/api/settings/servers/dd", { method: "PUT", headers: authD, body: { show_alive: false } });
+    st = await req(envD, "/api/state", { headers: authD, now: T0 + 86460 });
+    eq(st.json.servers.find((x) => x.id === "dd").online_sec, null, "isolation: dd hidden");
+    ok(st.json.servers.find((x) => x.id === "oracle-osaka").alive_days !== null, "isolation: oracle still shows");
+    setT = await req(envD, "/api/settings", { headers: authD });
+    eq(setT.json.servers.find((x) => x.id === "oracle-osaka").show_alive, true, "isolation: oracle toggle untouched");
+    await req(envD, "/api/settings/servers/dd", { method: "PUT", headers: authD, body: { show_alive: true } });
+    // all Apple switches autosave: throttle/cutoff per server, alerts
+    ok(SETTINGS_HTML.includes("function toggleServerFlag") && SETTINGS_HTML.includes("function toggleAlerts") && SETTINGS_HTML.includes("toggleMonitor(this)"), "switches autosave handlers present");
+    await req(envD, "/api/settings/servers/dd", { method: "PUT", headers: authD, body: { throttle_enabled: true } });
+    await req(envD, "/api/settings/servers/dd", { method: "PUT", headers: authD, body: { cutoff_enabled: true } });
+    setT = await req(envD, "/api/settings", { headers: authD });
+    eq(setT.json.servers.find((x) => x.id === "dd").throttle.enabled, true, "throttle switch autosaved");
+    eq(setT.json.servers.find((x) => x.id === "dd").cutoff.enabled, true, "cutoff switch autosaved");
+    eq(setT.json.servers.find((x) => x.id === "oracle-osaka").throttle.enabled, false, "throttle isolation other server");
+    await req(envD, "/api/settings/alerts", { method: "POST", headers: authD, body: { enabled: true, offline_minutes: 7, telegram: { bot_token: "tok", chat_id: "1" }, serverchan_sendkey: "key", webhook_url: "" } });
+    await req(envD, "/api/settings/alerts", { method: "POST", headers: authD, body: { enabled: false } });
+    setT = await req(envD, "/api/settings", { headers: authD });
+    eq(setT.json.alerts.enabled, false, "alert switch autosaved");
+    eq(setT.json.alerts.offline_minutes, 7, "alert switch keeps numeric fields");
+    eq(setT.json.alerts.serverchan_sendkey, "key", "alert switch keeps keys");
     // cycle rollover clears online accumulation (reset_day=1, next month)
     const feb = Math.floor(Date.UTC(2027, 1, 1, 4, 0, 0) / 1000);
     await req(envD, "/api/report", { method: "POST", headers: { "X-Token": tokD }, now: feb, body: agentPayload({ os: "Debian 12" }) });

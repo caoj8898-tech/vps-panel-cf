@@ -124,7 +124,7 @@ input[type=range]:disabled{opacity:.55}
 <small>选颜色时本页立刻预览，保存后白天（北京时间 07:00-18:00）首页/详情/对比都用这个背景；夜间 18:00-07:00 自动整页深色，不用手动切。</small></div>
 
 <div class="card"><h2>告警推送</h2>
-<div class="swrow"><span>开启告警</span><span class="swstate" id="st_a_enabled">开启</span><label class="switch"><input type="checkbox" id="a_enabled" checked onchange="document.getElementById('st_a_enabled').textContent=this.checked?'开启':'关闭'"><span class="track"></span><span class="knob"></span></label></div>
+<div class="swrow"><span>开启告警</span><span class="swstate" id="st_a_enabled">开启</span><label class="switch"><input type="checkbox" id="a_enabled" checked onchange="toggleAlerts(this)"><span class="track"></span><span class="knob"></span></label></div>
 <div class="grid">
 <div><label>离线判定（分钟没上报）</label><input id="a_offline" type="number" min="1" value="5"></div>
 <div><label>流量阈值 %（逗号分隔）</label><input id="a_thresholds" value="80,90,100"></div>
@@ -236,8 +236,8 @@ function srvForm(s){
  '<div><label>断流触发 %</label><input id="f_copct_'+s.id+'" type="number" step="any" value="'+(co.pct==null?95:co.pct)+'"></div>'+
  '</div>'+
  '<div class="swrow"><span>显示存活 / 在线天数</span>'+sw("f_alive_"+s.id,!!s.show_alive,"toggleAlive(\\'"+s.id+"\\',this)")+'</div>'+
- '<div class="swrow"><span>流量达标自动限速</span>'+sw("f_then_"+s.id,!!th.enabled)+'</div>'+
- '<div class="swrow"><span>流量达标保底断流</span>'+sw("f_coen_"+s.id,!!co.enabled)+'</div>'+
+ '<div class="swrow"><span>流量达标自动限速</span>'+sw("f_then_"+s.id,!!th.enabled,"toggleServerFlag(\\'"+s.id+"\\',\\'throttle_enabled\\',this)")+'</div>'+
+ '<div class="swrow"><span>流量达标保底断流</span>'+sw("f_coen_"+s.id,!!co.enabled,"toggleServerFlag(\\'"+s.id+"\\',\\'cutoff_enabled\\',this)")+'</div>'+
  '<small>Agent Token 不显示（安装走自动配对，不用填 Token）。</small><br>'+
  '<button onclick="saveServer(\\''+s.id+'\\')">保存</button>'+
  '<button class="ghost" onclick="showInstall(\\''+s.id+'\\')">安装命令</button>'+
@@ -249,6 +249,8 @@ function v(id){return document.getElementById(id).value;}
 function c(id){return document.getElementById(id).checked;}
 async function createServer(){try{var d=await post("/api/settings/servers",{id:v("n_id").trim(),name:v("n_name").trim(),country:v("n_country").trim(),quota_gb:Number(v("n_quota")||0),net_mode:v("n_mode"),reset_day:Number(v("n_reset")||1),period_tz:v("n_tz"),expire_date:v("n_expire")});msg("已建档 "+d.server.id+"，复制下面安装命令去新机器运行");await load();showInstall(d.server.id,d.server.name);}catch(e){msg(e.message,1);}}
 async function toggleAlive(id,input){input.disabled=true;try{await api("/api/settings/servers/"+encodeURIComponent(id),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({show_alive:input.checked})});var f=(DATA.servers||[]).filter(function(x){return x.id===id;})[0];if(f)f.show_alive=input.checked;msg((input.checked?"已开启":"已关闭")+"存活/在线天数显示");}catch(e){input.checked=!input.checked;document.getElementById("st_f_alive_"+id).textContent=input.checked?"开启":"关闭";msg(e.message,1);}input.disabled=false;}
+async function toggleServerFlag(id,field,input){input.disabled=true;try{var body={};body[field]=input.checked;await api("/api/settings/servers/"+encodeURIComponent(id),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});var f=(DATA.servers||[]).filter(function(x){return x.id===id;})[0];if(f){if(field==="throttle_enabled")f.throttle=Object.assign({},f.throttle,{enabled:input.checked});else f.cutoff=Object.assign({},f.cutoff,{enabled:input.checked});}msg((field==="throttle_enabled"?"自动限速":"保底断流")+(input.checked?"已开启":"已关闭"));}catch(e){input.checked=!input.checked;var st=document.getElementById("st_"+input.id);if(st)st.textContent=input.checked?"开启":"关闭";msg(e.message,1);}input.disabled=false;}
+async function toggleAlerts(input){document.getElementById("st_a_enabled").textContent=input.checked?"开启":"关闭";input.disabled=true;try{await post("/api/settings/alerts",{enabled:input.checked});if(DATA&&DATA.alerts)DATA.alerts.enabled=input.checked;msg(input.checked?"告警已开启":"告警已关闭");}catch(e){input.checked=!input.checked;document.getElementById("st_a_enabled").textContent=input.checked?"开启":"关闭";msg(e.message,1);}input.disabled=false;}
 async function saveServer(id){try{var body={name:v("f_name_"+id),country:v("f_country_"+id),quota_gb:Number(v("f_quota_"+id)||0),net_mode:v("f_mode_"+id),reset_day:Number(v("f_reset_"+id)||1),period_tz:v("f_tz_"+id),expire_date:v("f_expire_"+id),created_manual:v("f_created_"+id),show_alive:c("f_alive_"+id),server_type:v("f_type_"+id),days_manual:v("f_days_"+id),throttle:{enabled:c("f_then_"+id),pct:Number(v("f_thpct_"+id)||80),mbps:Number(v("f_thmbps_"+id)||5)},cutoff:{enabled:c("f_coen_"+id),pct:Number(v("f_copct_"+id)||95)}};var off=v("f_offset_"+id);if(off!=="")body.used_offset_gb=Number(off);await api("/api/settings/servers/"+encodeURIComponent(id),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});msg("已保存 "+id);load();}catch(e){msg(e.message,1);}}
 async function rotateToken(id){if(!confirm("换 Token 后旧 Token 立即失效，Agent 要重新绑定或改配置。确定？"))return;try{await api("/api/settings/servers/"+encodeURIComponent(id),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({rotate_token:true})});msg("Token 已更换");load();}catch(e){msg(e.message,1);}}
 async function deleteServer(id){if(!confirm("删除服务器 "+id+"？它的历史数据也会删。"))return;try{await api("/api/settings/servers/"+encodeURIComponent(id),{method:"DELETE"});msg("已删除 "+id);load();}catch(e){msg(e.message,1);}}

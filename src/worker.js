@@ -142,8 +142,14 @@ export function cleanCreated(v, nowSec = Math.floor(Date.now() / 1000)) {
   if (y < 2010 || s > beijingDateStr(nowSec)) return "";
   return s;
 }
+export function showDays(srv) {
+  // Legacy archives defaulted show_alive=false before the toggle was
+  // honoured on the home page, so an unset flag means "show" (the old
+  // visible behaviour). Only an explicit toggle (show_alive_set) hides.
+  return srv?.show_alive_set ? !!srv.show_alive : true;
+}
 export function aliveDays(srv, nowSec = Math.floor(Date.now() / 1000)) {
-  if (!srv?.show_alive) return null;
+  if (!showDays(srv)) return null;
   if ((srv?.server_type !== undefined || srv?.id || srv?.name) && !isOracleType(srv)) return null;
   const s = cleanCreated(srv.created_manual, nowSec) || cleanCreated(srv.created, nowSec);
   if (!s) return null;
@@ -685,8 +691,8 @@ export function serverView(srv, st, monthly, sla, nowSec, idx, latestSha = "") {
     server_type: serverType(srv),
     // Oracle alive days freeze at the last report while offline.
     alive_days: isOracleType(srv) ? aliveDays(srv, lastTs && nowSec - lastTs > 150 ? lastTs : nowSec) : null,
-    online_sec: isOracleType(srv) || !srv.show_alive ? null : onlineSeconds(srv, p, nowSec),
-    online_days: isOracleType(srv) || !srv.show_alive ? null : onlineDays(srv, p, nowSec),
+    online_sec: isOracleType(srv) || !showDays(srv) ? null : onlineSeconds(srv, p, nowSec),
+    online_days: isOracleType(srv) || !showDays(srv) ? null : onlineDays(srv, p, nowSec),
     throttle: throttleInstruction(srv, nowSec, m.rx, m.tx),
     throttle_applied: p.throttle_state || "",
     agent_sha: p.agent_sha || "", agent_latest_sha: latestSha,
@@ -1119,7 +1125,7 @@ function normalizeServerInput(body, existing = {}) {
     const dm = exp.match(/^(\d{4})-(\d{2})-(\d{2})$/);
     srv.expire_date = dm && +dm[2] >= 1 && +dm[2] <= 12 && +dm[3] >= 1 && +dm[3] <= 31 ? exp : "";
   }
-  if (body.show_alive !== undefined) srv.show_alive = !!body.show_alive;
+  if (body.show_alive !== undefined) { srv.show_alive = !!body.show_alive; srv.show_alive_set = true; }
   if (body.server_type !== undefined) {
     srv.server_type = ["oracle", "vps"].includes(body.server_type) ? body.server_type : "auto";
   }
@@ -1133,12 +1139,12 @@ function normalizeServerInput(body, existing = {}) {
       const [ty, tm, td] = beijingDateStr(nowSec).split("-").map(Number);
       const dt = new Date(Date.UTC(ty, tm - 1, td) - Math.max(0, days - 1) * 86400000);
       srv.created_manual = fmtDate(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
-      srv.show_alive = true;
+      srv.show_alive = true; srv.show_alive_set = true;
     } else {
       // Consumed by the PUT handler, which writes it into the state
       // payload accumulator; accumulation continues from this value.
       srv._online_manual_sec = days * 86400;
-      srv.show_alive = true;
+      srv.show_alive = true; srv.show_alive_set = true;
     }
   }
   if (body.created_manual !== undefined) srv.created_manual = cleanCreated(body.created_manual) || "";
@@ -1149,6 +1155,14 @@ function normalizeServerInput(body, existing = {}) {
   if (body.cutoff !== undefined) {
     const co = body.cutoff || {};
     srv.cutoff = { enabled: !!co.enabled, pct: Math.min(100, Math.max(1, num(co.pct, 95) || 95)) };
+  }
+  if (body.throttle_enabled !== undefined) {
+    const th = srv.throttle || {};
+    srv.throttle = { enabled: !!body.throttle_enabled, pct: th.pct == null ? 80 : th.pct, mbps: th.mbps == null ? 5 : th.mbps };
+  }
+  if (body.cutoff_enabled !== undefined) {
+    const co = srv.cutoff || {};
+    srv.cutoff = { enabled: !!body.cutoff_enabled, pct: co.pct == null ? 95 : co.pct };
   }
   if (body.used_offset_gb !== undefined && body.used_offset_gb !== null && body.used_offset_gb !== "") {
     srv.used_offset = Math.round(num(body.used_offset_gb) * 1000 ** 3);
@@ -1172,7 +1186,7 @@ async function createServer(db, body) {
     flag: "", country: "", tags: [], quota_gb: 0, reset_day: 1, net_mode: "tx",
     expire_date: "", last_ip: "",
     period_tz: isOracleServer({ id, name: body.name }) ? "utc" : "local",
-    show_alive: isOracleServer({ id, name: body.name }), created_manual: "",
+    show_alive: true, show_alive_set: true, created_manual: "",
     server_type: ["oracle", "vps"].includes(body.server_type) ? body.server_type : "auto",
     throttle: { enabled: false, pct: 80, mbps: 5 }, cutoff: { enabled: false, pct: 95 },
   };
@@ -1300,7 +1314,7 @@ export async function importData(db, data, nowSec) {
       srv = normalizeServerInput(raw, srv);
       srv.id = id;
       if (raw.period_tz === undefined && isOracleServer(srv)) srv.period_tz = "utc";
-      if (raw.show_alive === undefined && isOracleServer(srv)) srv.show_alive = true;
+      if (raw.show_alive === undefined && isOracleServer(srv)) srv.show_alive = true; srv.show_alive_set = true;
       if (raw.created !== undefined) srv.created = cleanCreated(raw.created, nowSec) || "";
       if (raw.created_auto) srv.created_auto = cleanCreated(raw.created_auto, nowSec) || "";
       if (raw.vnstat_rx !== undefined) srv.vnstat_rx = num(raw.vnstat_rx);
@@ -1805,7 +1819,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
       serverchan_today: serverchanDaily(settings, nowSec),
       monitor: monitorState(settings),
       quota: computeQuota(settings, (await getServers(db)).length, nowSec),
-      servers: await getServers(db),
+      servers: (await getServers(db)).map((srv) => ({ ...srv, show_alive: showDays(srv) })),
       pairing: await (async () => { await prunePairing(db, nowSec); return ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts").all()).results || []); })(),
     });
   }
@@ -1891,14 +1905,17 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
   if (path === "/api/settings/alerts" && method === "POST") {
     const { data, error } = await readJson(req);
     if (error) return json({ error: "请求格式不对" }, error);
+    const prevAlerts = alertsOf(settings);
     const alerts = {
-      enabled: data.enabled !== false,
-      offline_minutes: Math.max(1, num(data.offline_minutes, 5)),
+      enabled: data.enabled !== undefined ? data.enabled !== false : prevAlerts.enabled !== false,
+      offline_minutes: data.offline_minutes === undefined ? Math.max(1, num(prevAlerts.offline_minutes, 5)) : Math.max(1, num(data.offline_minutes, 5)),
       traffic_thresholds: Array.isArray(data.traffic_thresholds) && data.traffic_thresholds.length
-        ? data.traffic_thresholds.map((x) => num(x)).filter((x) => x > 0) : [80, 90, 100],
-      telegram: { bot_token: String(data.telegram?.bot_token || ""), chat_id: String(data.telegram?.chat_id || "") },
-      serverchan_sendkey: String(data.serverchan_sendkey || ""),
-      webhook_url: String(data.webhook_url || ""),
+        ? data.traffic_thresholds.map((x) => num(x)).filter((x) => x > 0)
+        : (Array.isArray(prevAlerts.traffic_thresholds) && prevAlerts.traffic_thresholds.length ? prevAlerts.traffic_thresholds : [80, 90, 100]),
+      telegram: data.telegram === undefined ? (prevAlerts.telegram || { bot_token: "", chat_id: "" })
+        : { bot_token: String(data.telegram?.bot_token || ""), chat_id: String(data.telegram?.chat_id || "") },
+      serverchan_sendkey: data.serverchan_sendkey === undefined ? String(prevAlerts.serverchan_sendkey || "") : String(data.serverchan_sendkey || ""),
+      webhook_url: data.webhook_url === undefined ? String(prevAlerts.webhook_url || "") : String(data.webhook_url || ""),
     };
     await setSetting(db, "alerts", JSON.stringify(alerts));
     return json({ ok: true, alerts });
