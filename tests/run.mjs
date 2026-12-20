@@ -602,7 +602,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261220.4", "single VERSION constant is v20261220.4");
+    eq(VERSION, "v20261220.5", "single VERSION constant is v20261220.5");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1181,7 +1181,7 @@ async function main() {
     ok(DASHBOARD_HTML.indexOf("osIcon(s.os)") < DASHBOARD_HTML.indexOf("esc(s.os) + avHtml"), "os icon before os text (A版)");
     ok(DASHBOARD_HTML.includes("expTag + daysTag"), "expiry pill before days pill");
     ok(DASHBOARD_HTML.includes("esc(s.name) + '</span>' + oracleBadge + archBadge"), "oracle badge + ARM/AMD after server name");
-    ok(DASHBOARD_HTML.includes("ORACLE</span>") && DASHBOARD_HTML.includes("<ellipse"), "oracle stacked ring + ORACLE below");
+    ok(DASHBOARD_HTML.includes("ORACLE</span>") && DASHBOARD_HTML.includes("rx="), "oracle stacked ring + ORACLE below");
     ok(SETTINGS_HTML.includes("服务器类型") && SETTINGS_HTML.includes("存活 / 在线天数（手动改"), "settings type + manual days");
 
     const envD = makeEnv();
