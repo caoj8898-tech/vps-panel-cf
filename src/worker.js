@@ -143,7 +143,9 @@ export function cleanCreated(v, nowSec = Math.floor(Date.now() / 1000)) {
   return s;
 }
 export function aliveDays(srv, nowSec = Math.floor(Date.now() / 1000)) {
-  if (!srv?.show_alive) return null;
+  if (srv?.server_type !== undefined || srv?.id || srv?.name) {
+    if (!isOracleType(srv)) return null;
+  } else if (!srv?.show_alive) return null;
   const s = cleanCreated(srv.created_manual, nowSec) || cleanCreated(srv.created, nowSec);
   if (!s) return null;
   const [y, m, d] = s.split("-").map(Number);
@@ -161,6 +163,24 @@ export function expireDays(srv, nowSec) {
 export function isOracleServer(srv) {
   const t = `${srv?.id || ""} ${srv?.name || ""}`.toLowerCase();
   return t.includes("oracle") || t.includes("甲骨文");
+}
+// Server type: "auto" (name/ID contains oracle/甲骨文 -> Oracle), or manual
+// override "oracle" / "vps" from settings.
+export function serverType(srv) {
+  const t = String(srv?.server_type || "auto").toLowerCase();
+  if (t === "oracle" || t === "vps") return t;
+  return isOracleServer(srv) ? "oracle" : "vps";
+}
+export function isOracleType(srv) { return serverType(srv) === "oracle"; }
+// Cumulative online seconds within the current reset cycle, recorded by the
+// panel in the state payload (_online_sec/_online_period). Offline gaps do
+// not add, reboot/reinstall do not reset (same archive), a new cycle does.
+export function onlineSeconds(srv, payloadObj, nowSec) {
+  if (!payloadObj || String(payloadObj._online_period || "") !== periodKey(srv, nowSec)) return 0;
+  return Math.max(0, Math.trunc(num(payloadObj._online_sec)));
+}
+export function onlineDays(srv, payloadObj, nowSec) {
+  return Math.floor(onlineSeconds(srv, payloadObj, nowSec) / 86400);
 }
 export function monthlyUsed(srv, pkey, mrx, mtx) {
   let rx = num(mrx), tx = num(mtx);
@@ -660,8 +680,14 @@ export function serverView(srv, st, monthly, sla, nowSec, idx, latestSha = "") {
     },
     sla_pct: sla.pct, sla_blocks: sla.blocks,
     ip: p.ip || srv.last_ip || "",
-    expire_date: srv.expire_date || "", expire_days: expireDays(srv, nowSec),
-    alive_days: aliveDays(srv, nowSec),
+    expire_date: srv.expire_date || "",
+    // Oracle has no expiry: always 无限期, never an expiry countdown.
+    expire_days: isOracleType(srv) ? null : expireDays(srv, nowSec),
+    server_type: serverType(srv),
+    // Oracle alive days freeze at the last report while offline.
+    alive_days: isOracleType(srv) ? aliveDays(srv, lastTs && nowSec - lastTs > 150 ? lastTs : nowSec) : null,
+    online_sec: isOracleType(srv) ? null : onlineSeconds(srv, p, nowSec),
+    online_days: isOracleType(srv) ? null : onlineDays(srv, p, nowSec),
     throttle: throttleInstruction(srv, nowSec, m.rx, m.tx),
     throttle_applied: p.throttle_state || "",
     agent_sha: p.agent_sha || "", agent_latest_sha: latestSha,
@@ -992,12 +1018,23 @@ export async function handleReport(db, settings, srv, payload, nowSec, fetchFn =
         diskTotal && diskUsed !== null ? diskUsed / diskTotal * 100 : null,
         rxSpeed, txSpeed, pings[0], pings[1], pings[2], losses[0], losses[1], losses[2]));
   }
+  // Cumulative online time (panel-recorded): add the gap since the last
+  // report when it looks like continuous reporting; a long offline gap
+  // only counts this report's minute, so offline time never accumulates
+  // and coming back online continues from the previous total.
+  let onlineSec = num(internal._online_sec);
+  if (String(internal._online_period || "") !== pkey) onlineSec = 0;
+  if (hadLast) {
+    const gap = nowSec - num(prev.last_ts);
+    onlineSec += gap > 0 && gap <= 180 ? gap : 60;
+  }
   const storedPayload = {
     ...cleanPayload,
     _pend_rx: pendRx, _pend_tx: pendTx, _pend_period: pendPeriod,
     _m_rx: baseRx, _m_tx: baseTx, _m_period: basePeriod,
     _flush_ts: num(internal._flush_ts),
     _sla_mask: mask.toString(), _sla_epoch: epoch, _sla_first: slaFirst,
+    _online_sec: onlineSec, _online_period: pkey,
   };
   stmts.push(db.prepare("INSERT INTO state (server_id, last_ts, last_rx, last_tx, rx_speed, tx_speed, spark, payload, hist_min) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(server_id) DO UPDATE SET last_ts = excluded.last_ts, last_rx = excluded.last_rx, last_tx = excluded.last_tx, rx_speed = excluded.rx_speed, tx_speed = excluded.tx_speed, spark = excluded.spark, payload = excluded.payload, hist_min = excluded.hist_min")
     .bind(srv.id, nowSec, rx, tx, rxSpeed, txSpeed, JSON.stringify(spark), JSON.stringify(storedPayload), histMin));
@@ -1084,6 +1121,26 @@ function normalizeServerInput(body, existing = {}) {
     srv.expire_date = dm && +dm[2] >= 1 && +dm[2] <= 12 && +dm[3] >= 1 && +dm[3] <= 31 ? exp : "";
   }
   if (body.show_alive !== undefined) srv.show_alive = !!body.show_alive;
+  if (body.server_type !== undefined) {
+    srv.server_type = ["oracle", "vps"].includes(body.server_type) ? body.server_type : "auto";
+  }
+  if (body.days_manual !== undefined && body.days_manual !== null && body.days_manual !== "") {
+    const days = Math.max(0, Math.min(36500, Math.trunc(num(body.days_manual))));
+    if (isOracleType(srv)) {
+      // Alive days = calendar days since creation (creation day = day 1),
+      // so a manual value converts back to a manual creation date and
+      // keeps counting from there.
+      const nowSec = Math.floor(Date.now() / 1000);
+      const [ty, tm, td] = beijingDateStr(nowSec).split("-").map(Number);
+      const dt = new Date(Date.UTC(ty, tm - 1, td) - Math.max(0, days - 1) * 86400000);
+      srv.created_manual = fmtDate(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+      srv.show_alive = true;
+    } else {
+      // Consumed by the PUT handler, which writes it into the state
+      // payload accumulator; accumulation continues from this value.
+      srv._online_manual_sec = days * 86400;
+    }
+  }
   if (body.created_manual !== undefined) srv.created_manual = cleanCreated(body.created_manual) || "";
   if (body.throttle !== undefined) {
     const th = body.throttle || {};
@@ -1116,6 +1173,7 @@ async function createServer(db, body) {
     expire_date: "", last_ip: "",
     period_tz: isOracleServer({ id, name: body.name }) ? "utc" : "local",
     show_alive: isOracleServer({ id, name: body.name }), created_manual: "",
+    server_type: ["oracle", "vps"].includes(body.server_type) ? body.server_type : "auto",
     throttle: { enabled: false, pct: 80, mbps: 5 }, cutoff: { enabled: false, pct: 95 },
   };
   srv = normalizeServerInput(body, srv);
@@ -1463,7 +1521,8 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
       }
       const exp = String(srv.expire_date || "").trim();
       const daysLeft = expireDays(srv, nowSec);
-      if (exp && daysLeft !== null) {
+      // Oracle is 无限期: never send expiry/renewal alerts for it.
+      if (exp && daysLeft !== null && !isOracleType(srv)) {
         if (daysLeft < 0) {
           await alertOnce(`expiry:${srv.id}:${exp}:past`, srv.id, "expiry",
             `⏰ 已过期：${name} 已于 ${exp} 到期（过期 ${-daysLeft} 天），请尽快续费`);
@@ -1814,6 +1873,16 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     if (error) return json({ error: "请求格式不对" }, error);
     let updated = normalizeServerInput(data, srv);
     updated.id = id; // ID cannot be renamed (history/monthly key on it)
+    if (updated._online_manual_sec !== undefined) {
+      const manualSec = updated._online_manual_sec;
+      delete updated._online_manual_sec;
+      const st = await db.prepare("SELECT payload FROM state WHERE server_id = ?").bind(id).first();
+      let po = {}; try { po = JSON.parse(st?.payload || "{}"); } catch { }
+      po._online_sec = manualSec;
+      po._online_period = periodKey(updated, nowSec);
+      if (st) await db.prepare("UPDATE state SET payload = ? WHERE server_id = ?").bind(JSON.stringify(po), id).run();
+      else await db.prepare("INSERT INTO state (server_id, payload) VALUES (?, ?)").bind(id, JSON.stringify(po)).run();
+    }
     if (data.rotate_token) updated.token = randToken();
     else if (data.token) updated.token = String(data.token);
     await saveServer(db, updated);

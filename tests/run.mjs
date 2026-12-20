@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -1168,6 +1168,63 @@ async function main() {
     ok(SETUP_HTML.includes('name="setup_token" type="password"'), "setup token masked");
     eq((SETUP_HTML.match(/class="eye"/g)||[]).length, 3, "setup eye buttons x3");
     ok(SETTINGS_HTML.includes("function togglePw"), "togglePw defined");
+  }
+
+  // --- Oracle 存活/无限期 vs VPS 在线累计 + OS icon (A版) ---
+  {
+    eq(serverType({ id: "oracle-osaka", name: "甲骨文大阪" }), "oracle", "auto type oracle by name/id");
+    eq(serverType({ id: "dd", name: "DediRock" }), "vps", "auto type vps");
+    eq(serverType({ id: "dd", name: "DediRock", server_type: "oracle" }), "oracle", "type override oracle");
+    eq(serverType({ id: "oracle", name: "Oracle", server_type: "vps" }), "vps", "type override vps");
+    ok(DASHBOARD_HTML.includes("function osIcon") && DASHBOARD_HTML.includes("#e95420") && DASHBOARD_HTML.includes("#d70a53"), "os icons ubuntu/debian embedded svg");
+    ok(DASHBOARD_HTML.indexOf("osIcon(s.os)") < DASHBOARD_HTML.indexOf("esc(s.os) + avHtml"), "os icon before os text (A版)");
+    ok(DASHBOARD_HTML.includes("expTag + daysTag"), "expiry pill before days pill");
+    ok(SETTINGS_HTML.includes("服务器类型") && SETTINGS_HTML.includes("存活 / 在线天数（手动改"), "settings type + manual days");
+
+    const envD = makeEnv();
+    const { auth: authD } = await setupAdmin(envD, "DaysPass1!");
+    const c1 = await req(envD, "/api/settings/servers", { method: "POST", headers: authD,
+      body: { id: "oracle-osaka", name: "Oracle Osaka", expire_date: "2027-01-01", created_manual: "2026-10-02" } });
+    const c2 = await req(envD, "/api/settings/servers", { method: "POST", headers: authD,
+      body: { id: "dd", name: "DediRock", expire_date: "2027-01-15", reset_day: 1 } });
+    const tokO = c1.json.server.token, tokD = c2.json.server.token;
+    await req(envD, "/api/report", { method: "POST", headers: { "X-Token": tokO }, body: agentPayload() });
+    await req(envD, "/api/report", { method: "POST", headers: { "X-Token": tokD }, body: agentPayload({ os: "Debian 12" }) });
+    await req(envD, "/api/report", { method: "POST", headers: { "X-Token": tokD }, now: T0 + 60, body: agentPayload({ os: "Debian 12" }) });
+    let st = await req(envD, "/api/state", { headers: authD, now: T0 + 60 });
+    let so = st.json.servers.find((x) => x.id === "oracle-osaka");
+    let sd = st.json.servers.find((x) => x.id === "dd");
+    eq(so.server_type, "oracle", "state oracle type");
+    eq(so.expire_days, null, "oracle expire_days null = 无限期");
+    eq(so.alive_days, 78, "oracle alive days");
+    eq(sd.server_type, "vps", "state vps type");
+    eq(sd.alive_days, null, "vps no alive days");
+    eq(sd.online_sec, 60, "vps online accumulates report gap");
+    // offline gap does not accumulate; coming back continues, not reset
+    await req(envD, "/api/report", { method: "POST", headers: { "X-Token": tokD }, now: T0 + 86400, body: agentPayload({ os: "Debian 12", uptime_sec: 60 }) });
+    st = await req(envD, "/api/state", { headers: authD, now: T0 + 86400 });
+    sd = st.json.servers.find((x) => x.id === "dd");
+    eq(sd.online_sec, 120, "offline gap not counted, total continues after reboot");
+    // manual edit online days, then keeps accumulating
+    await req(envD, "/api/settings/servers/dd", { method: "PUT", headers: authD, now: T0 + 86400, body: { days_manual: 18 } });
+    st = await req(envD, "/api/state", { headers: authD, now: T0 + 86400 });
+    sd = st.json.servers.find((x) => x.id === "dd");
+    eq(sd.online_days, 18, "manual online days set");
+    await req(envD, "/api/report", { method: "POST", headers: { "X-Token": tokD }, now: T0 + 86460, body: agentPayload({ os: "Debian 12" }) });
+    st = await req(envD, "/api/state", { headers: authD, now: T0 + 86460 });
+    eq(st.json.servers.find((x) => x.id === "dd").online_sec, 18 * 86400 + 60, "manual days keep accumulating");
+    // manual edit alive days (oracle)
+    await req(envD, "/api/settings/servers/oracle-osaka", { method: "PUT", headers: authD, body: { days_manual: 80 } });
+    st = await req(envD, "/api/state", { headers: authD, now: T0 });
+    // created_manual is derived from real today, so just check it was set
+    const setD = await req(envD, "/api/settings", { headers: authD });
+    ok(!!setD.json.servers.find((x) => x.id === "oracle-osaka").created_manual, "manual alive days sets created_manual");
+    // cycle rollover clears online accumulation (reset_day=1, next month)
+    const feb = Math.floor(Date.UTC(2027, 1, 1, 4, 0, 0) / 1000);
+    await req(envD, "/api/report", { method: "POST", headers: { "X-Token": tokD }, now: feb, body: agentPayload({ os: "Debian 12" }) });
+    st = await req(envD, "/api/state", { headers: authD, now: feb });
+    eq(st.json.servers.find((x) => x.id === "dd").online_sec, 60, "new cycle clears online accumulation");
+    eq(onlineDays({ reset_day: 1, period_tz: "local" }, { _online_sec: 18 * 86400, _online_period: periodKey({ reset_day: 1, period_tz: "local" }, T0) }, T0), 18, "onlineDays helper");
   }
 console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

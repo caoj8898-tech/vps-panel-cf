@@ -1,6 +1,6 @@
-# Vps Panel CF 版 v20261219.7 —— 跑在 Cloudflare 上的服务器监控面板
+# Vps Panel CF 版 v20261220.1 —— 跑在 Cloudflare 上的服务器监控面板
 
-本版改动：所有密码/令牌/Key 输入框默认圆点隐藏，右边眼睛按钮点一下显示、再点隐藏（设置页 Telegram Bot Token、Server酱 SendKey、Webhook、当前/新密码，登录页密码，首次设置页密码和设置口令；手机和网页端一致）。其余功能不变。
+本版改动：甲骨文自动识别显示「∞ 无限期 + 存活 X 天」（离线冻结、不催续费），普通 VPS 显示「到期 + 在线 X 天」，在线时长由面板累计（离线暂停、回来接着加，重启/重装不归零，重置日清零）；设置页可改服务器类型（自动/甲骨文/普通 VPS）和手动改存活/在线天数，改完接着累计；系统文字前面按系统自动匹配官方风格图标（Ubuntu/Debian/CentOS/Alpine 等，内嵌 SVG 不外链）。原布局和按钮位置不变。
 
 这是 vps-panel 的 Cloudflare 版：面板跑在 Cloudflare Workers + D1 数据库上，不再需要一台面板机常开，也不用隧道。被监控服务器上的 Agent 不用改，只改面板地址（PANEL_URL）。Agent 自动更新和旧版一样：面板在上报回包里告诉 Agent 有新版，Agent 自己凭 Token 下载、校验 SHA-256 和语法后替换重启。
 
