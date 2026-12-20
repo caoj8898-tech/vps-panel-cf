@@ -432,6 +432,8 @@ async function main() {
     ok(home7.text.includes('e.target.closest(".card, button, a")') && home7.text.includes("setEdit(false)"), "tap outside cards exits sort mode");
     ok(home7.text.includes("touch-action: pinch-zoom"), "cards allow pinch zoom while sorting");
     ok(home7.text.includes("dragTapExit") && home7.text.includes("点任意卡片退出"), "tap any card exits sort mode (drag still sorts)");
+    ok(home7.text.includes("suppressCardClickUntil = Date.now() + 400") && home7.text.includes("Date.now() < suppressCardClickUntil"), "tap-exit click suppressed, does not open detail");
+    ok(home7.text.includes("}, 550);"), "sort mode only via 550ms long-press");
     ok(sp7.text.includes("退出登录") && sp7.text.includes("function logout"), "logout inside settings");
     ok(sp7.text.includes("edgeSwipe") && sp7.text.includes("cubic-bezier(.32,.72,.35,1)") && sp7.text.includes("0.55"), "settings swipe-back animation");
     ok(sp7.text.includes("‹ 返回"), "settings back button");
@@ -607,7 +609,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261220.8", "single VERSION constant is v20261220.8");
+    eq(VERSION, "v20261220.9", "single VERSION constant is v20261220.9");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
