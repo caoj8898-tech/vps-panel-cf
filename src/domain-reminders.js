@@ -80,12 +80,22 @@ export function reminderStages(expiry, leadMonths) {
   return out.sort((a, b) => (a.date < b.date ? -1 : 1));
 }
 
+// Default domains prefilled at the owner's explicit request. Seeded only
+// when the list is empty and seeding has never happened; once seeded (or
+// once any domain exists) the seeded flag is persisted with the config,
+// so deleting a default domain never resurrects it.
+export const DEFAULT_DOMAINS = [
+  { id: "seed-1", domain: "corg.cc.cd", start: "2026-08-25", expiry: "2027-08-25" },
+  { id: "seed-2", domain: "corg.de5.net", start: "2026-09-08", expiry: "2027-09-08" },
+  { id: "seed-3", domain: "corg.ccwu.cc", start: "2026-09-25", expiry: "2036-09-25" },
+];
+
 export function normalizeDomainReminders(raw) {
   let v = raw;
   if (typeof v === "string") { try { v = JSON.parse(v || "{}"); } catch { v = {}; } }
   if (!v || typeof v !== "object" || Array.isArray(v)) v = {};
   const lead = Math.trunc(Number(v.lead_months));
-  const domains = (Array.isArray(v.domains) ? v.domains : [])
+  let domains = (Array.isArray(v.domains) ? v.domains : [])
     .filter((d) => d && typeof d === "object")
     .slice(0, 20)
     .map((d) => ({
@@ -102,9 +112,13 @@ export function normalizeDomainReminders(raw) {
       rounds: (d.rounds && typeof d.rounds === "object" && !Array.isArray(d.rounds)) ? d.rounds : {},
     }))
     .filter((d) => d.id && d.domain && d.start && d.expiry && d.start < d.expiry);
+  const seeded = v.seeded === true || domains.length > 0;
+  if (!seeded && domains.length === 0)
+    domains = DEFAULT_DOMAINS.map((d) => ({ ...d, last_activated_at: 0, prev: null, rounds: {} }));
   return {
     enabled: v.enabled !== false,
     lead_months: Number.isFinite(lead) && lead >= 1 && lead <= 12 ? lead : 2,
+    seeded: true,
     domains,
   };
 }
