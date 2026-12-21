@@ -609,7 +609,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261221.2", "single VERSION constant is v20261221.2");
+    eq(VERSION, "v20261221.3", "single VERSION constant is v20261221.3");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1287,6 +1287,9 @@ async function main() {
     ok(SETTINGS_HTML.includes("确定关闭域名到期提醒？") && SETTINGS_HTML.includes("确认今年已激活？")
       && SETTINGS_HTML.includes("点错了，恢复上一周期") && SETTINGS_HTML.includes("can_activate?'':'disabled '"),
       "domain confirm popups + grey button + undo present");
+    ok(SETTINGS_HTML.includes('class="domdates"') && SETTINGS_HTML.includes('aria-label="开始时间"') && SETTINGS_HTML.includes('aria-label="到期时间"')
+      && !SETTINGS_HTML.includes("<label>开始时间</label>") && !SETTINGS_HTML.includes("<label>到期时间</label>"),
+      "domain start-expiry compact one line");
 
     const bj9 = (y, m, d) => Math.floor(Date.UTC(y, m - 1, d, 1, 0, 0) / 1000); // 09:00 Beijing
     const envDm = makeEnv();

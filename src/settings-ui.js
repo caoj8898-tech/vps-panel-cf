@@ -61,7 +61,12 @@ input[type=range]:disabled{opacity:.55}
 .domrow{border-top:1px dashed #edf1f4;padding:12px 0}
 .domhead{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .domhead b{font-size:15px;word-break:break-all}
-.dommeta{font-size:12.5px;color:#8a97a5;line-height:1.65;margin-top:6px}
+.dommeta{font-size:12.5px;color:#8a97a5;line-height:1.55;margin-top:5px}
+.domdates{display:flex;align-items:center;gap:6px;margin-top:7px}
+.domdates input[type=date]{flex:1;min-width:0;padding:7px 6px;font-size:13.5px}
+.domdates span{color:#8a97a5;flex:none}
+.domdates label{margin:0;flex:none;font-size:12.5px}
+.domrow>button{margin-top:8px;padding:7px 13px;font-size:13.5px}
 button:disabled{background:#e9e9ea;color:#a7b0ba;cursor:not-allowed}
 .modalwrap{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:120;align-items:center;justify-content:center;padding:20px}
 .modalwrap.show{display:flex}
@@ -167,11 +172,9 @@ button:disabled{background:#e9e9ea;color:#a7b0ba;cursor:not-allowed}
 <div style="display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap"><span>提前</span><input id="domain_lead" type="number" min="1" max="12" step="1" value="2" style="width:76px"><span>个月提醒</span><button class="ghost" style="margin:0" onclick="saveDomainLead()">保存</button><small>默认 2 个月，所有域名共用</small></div>
 <div id="domain_list"></div>
 <div class="domrow"><b style="font-size:14px">手动添加域名</b>
-<div class="grid">
-<div><label>域名</label><input id="nd_domain" placeholder="example.com" autocapitalize="none"></div>
-<div><label>开始时间</label><input id="nd_start" type="date"></div>
-<div><label>到期时间</label><input id="nd_expiry" type="date"></div>
-</div><button onclick="addDomain()">＋ 添加域名</button></div>
+<div style="margin-top:7px"><input id="nd_domain" placeholder="域名 example.com" autocapitalize="none"></div>
+<div class="domdates"><input id="nd_start" type="date" aria-label="开始时间"><span>～</span><input id="nd_expiry" type="date" aria-label="到期时间"></div>
+<button onclick="addDomain()">＋ 添加域名</button></div>
 <small>系统按开始～到期自动算有效期年限，每周期到期前提前所填月数开始提醒（北京时间上午 9 点后发）；没点「今年已激活」时，1 个月、7 天、到期当天再各提醒一轮。Telegram 和方糖同时发、没有先后顺序，每轮每通道连发 3 个成功天数，没发成功不算、第二天继续；方糖当天免费额度用完就顺延到第二天，直到成功连发满 3 天。</small></div>
 <div class="modalwrap" id="domain_modal"><div class="modal"><h3 id="dm_title"></h3><p id="dm_text"></p>
 <div class="mbtns"><button class="ghost" onclick="closeDomainModal(false)">取消</button><button id="dm_ok" onclick="closeDomainModal(true)"></button></div></div></div>
@@ -393,10 +396,9 @@ function renderDomains(dr){
  document.getElementById("domain_list").innerHTML=list.length?list.map(function(d){
   return '<div class="domrow"><div class="domhead"><b>'+esc(d.domain)+'</b>'+
   '<button style="margin:0;flex:none" '+(d.can_activate?'':'disabled ')+'data-id="'+d.id+'" onclick="activateDomain(this.dataset.id)">'+(d.last_activated_at&&!d.can_activate?'今年已激活 ✓':'今年已激活')+'</button></div>'+
-  '<div class="grid"><div><label>域名</label><input id="dm_domain_'+d.id+'" value="'+esc(d.domain)+'" autocapitalize="none"></div>'+
-  '<div><label>开始时间</label><input id="dm_start_'+d.id+'" type="date" value="'+esc(d.start)+'"></div>'+
-  '<div><label>到期时间</label><input id="dm_expiry_'+d.id+'" type="date" value="'+esc(d.expiry)+'"></div></div>'+
-  '<div class="dommeta">有效期自动算：<b>'+esc(d.validity)+'</b> · 下次提醒：<b>'+esc(d.next_reminder)+'</b>'+
+  '<input type="hidden" id="dm_domain_'+d.id+'" value="'+esc(d.domain)+'">'+
+  '<div class="domdates"><input id="dm_start_'+d.id+'" type="date" aria-label="开始时间" value="'+esc(d.start)+'"><span>～</span><input id="dm_expiry_'+d.id+'" type="date" aria-label="到期时间" value="'+esc(d.expiry)+'"></div>'+
+  '<div class="dommeta">有效期 <b>'+esc(d.validity)+'</b> · 下次提醒：<b>'+esc(d.next_reminder)+'</b>'+
   (d.can_activate?'':'<br>'+esc(d.activate_from)+' 开始提醒后「今年已激活」按钮才亮')+
   (d.last_activated_text?'<br>上次点「已激活」：'+esc(d.last_activated_text)+'（北京时间）':'')+'</div>'+
   '<button class="ghost" data-id="'+d.id+'" onclick="saveDomain(this.dataset.id)">保存修改</button>'+
