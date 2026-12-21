@@ -142,7 +142,7 @@ export function geoNeedsLookup(srv, nowSec) {
   const g = (srv && typeof srv.ip_geo === "object" && srv.ip_geo) || {};
   if (g.ip !== ip) return true;
   const age = nowSec - Number(g.checked_at || 0);
-  return g.ok ? age > 30 * 86400 : age > 86400;
+  return g.ok ? age > 30 * 86400 : age > 3600;
 }
 
 async function fetchJson(fetchFn, url) {
@@ -163,7 +163,20 @@ export async function lookupIpGeo(ip, fetchFn = fetch) {
     fetchJson(fetchFn, `${base}&lang=en`).catch(() => null),
   ]);
   const d = en?.success ? en : (zh?.success ? zh : null);
-  if (!d) return null;
+  if (!d) {
+    // Fallbacks: ipwho.is may block some datacenter egress (e.g. Workers).
+    for (const url of [`https://ipapi.co/${encodeURIComponent(clean)}/json/`,
+                       `https://api.ip.sb/geoip/${encodeURIComponent(clean)}`]) {
+      try {
+        const j = await fetchJson(fetchFn, url);
+        const city = cleanGeoText(j?.city, 48);
+        const provider = normalizeProvider(j?.org || j?.organization || j?.isp, j?.isp);
+        const country = /^[a-z]{2}$/i.test(String(j?.country_code || j?.country || "")) ? String(j.country_code || j.country).toLowerCase() : "";
+        if (provider || city) return { ip: clean, provider, city_zh: cityZh(city, ""), city_en: city, country, ok: true };
+      } catch { }
+    }
+    return null;
+  }
   const cityEn = cleanGeoText(en?.city || zh?.city, 48);
   const zhCity = cityZh(cityEn, zh?.city);
   const provider = normalizeProvider(d.connection?.org, d.connection?.isp);
