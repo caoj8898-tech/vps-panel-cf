@@ -609,7 +609,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261221.9", "single VERSION constant is v20261221.9");
+    eq(VERSION, "v20261221.10", "single VERSION constant is v20261221.10");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1521,6 +1521,17 @@ async function main() {
     ok(DASHBOARD_HTML.includes("regionbadge") && DASHBOARD_HTML.includes("flex-direction: column") && DASHBOARD_HTML.includes("rzh") && DASHBOARD_HTML.includes("ren"), "region pill stacked zh over en");
     ok(DASHBOARD_HTML.includes(".head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap;") && DASHBOARD_HTML.includes("flex: none; max-width: 100%"), "long provider name wraps region pill instead of truncating");
     ok(SETTINGS_HTML.includes("f_provider_") && SETTINGS_HTML.includes("f_region_zh_") && SETTINGS_HTML.includes("provider_manual"), "settings manual provider/region fields");
+    // settings server list name syncs provider+manual like home (no dup)
+    const dnFn = SETTINGS_HTML.match(/function srvDisplayName\(s\)\{[^}]+\}/);
+    ok(!!dnFn, "settings srvDisplayName helper present");
+    const srvDisplayName = eval("(" + dnFn[0].replace("function srvDisplayName", "function") + ")");
+    eq(srvDisplayName({ name: "DD", provider: "DediRock" }), "DediRock DD", "settings list provider+manual");
+    eq(srvDisplayName({ name: "CC", provider: "MULTACOM" }), "MULTACOM CC", "settings list provider+manual cc");
+    eq(srvDisplayName({ name: "Oracle Osaka", provider: "Oracle" }), "Oracle Osaka", "settings list no duplicate provider");
+    eq(srvDisplayName({ name: "DD", provider: "" }), "DD", "settings list manual only before lookup");
+    ok(SETTINGS_HTML.includes("srvDisplayHtml(s)") && SETTINGS_HTML.includes("esc(srvDisplayName(s))"), "settings summary + pairing option use display name");
+    const setG = await req(envG, "/api/settings", { headers: authG, fetchFn: fetchG });
+    eq(setG.json.servers.find((x) => x.id === "dd2").provider, "DediRock", "settings API carries provider for list name");
   }
 console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

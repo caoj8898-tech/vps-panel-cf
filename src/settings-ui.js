@@ -191,6 +191,8 @@ function msg(t,err){var m=document.getElementById("msg");m.textContent=t;m.class
  if(toast&&t){toast.textContent=(err?"✕ ":"✓ ")+t;toast.className="show"+(err?" err":"");
   clearTimeout(toastTimer);toastTimer=setTimeout(function(){toast.className="";},err?5000:3200);}}
 function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}
+function srvDisplayName(s){var n=String((s&&s.name)||(s&&s.id)||""),pr=String((s&&s.provider)||"").trim();return pr&&n.toLowerCase().indexOf(pr.toLowerCase())<0?pr+" "+n:n;}
+function srvDisplayHtml(s){var n=String((s&&s.name)||(s&&s.id)||""),pr=String((s&&s.provider)||"").trim();return pr&&n.toLowerCase().indexOf(pr.toLowerCase())<0?'<span style="color:'+(pr==="Oracle"?"#c74634":"inherit")+'">'+esc(pr)+"</span> "+esc(n):esc(n);}
 async function api(path,opt){var r=await fetch(path,opt||{});var d=await r.json().catch(function(){return{};});if(!r.ok)throw new Error(d.error||("请求失败 "+r.status));return d;}
 function post(path,body){return api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});}
 function sw(id,on,extra){return '<span class="swstate" id="st_'+id+'">'+(on?"开启":"关闭")+'</span><label class="switch"><input type="checkbox" id="'+id+'"'+(on?" checked":"")+' onchange="document.getElementById(\\'st_'+id+'\\').textContent=this.checked?\\'开启\\':\\'关闭\\';'+(extra||"")+'"><span class="track"></span><span class="knob"></span></label>';}
@@ -215,7 +217,7 @@ function pairTime(ts){if(!ts)return "";var d=new Date((Number(ts)+8*3600)*1000),
 function renderPairing(){
  var box=document.getElementById("pairing"),list=DATA.pairing||[];
  if(!list.length){box.innerHTML="<small>暂无等待绑定的 Agent</small>";return;}
- var opts=(DATA.servers||[]).map(function(s){return '<option value="'+esc(s.id)+'"'+(s.id===lastCreatedId?" selected":"")+'>'+esc(s.name)+"（"+esc(s.id)+"）</option>";}).join("");
+ var opts=(DATA.servers||[]).map(function(s){return '<option value="'+esc(s.id)+'"'+(s.id===lastCreatedId?" selected":"")+'>'+esc(srvDisplayName(s))+"（"+esc(s.id)+"）</option>";}).join("");
  box.innerHTML=list.map(function(p,i){
   return '<div class="row"><span>'+esc(p.hostname)+"（"+esc(p.ip)+"）<br><small>"+esc(pairTime(p.first_ts))+"</small></span>"+
   '<span><select id="pair_sel_'+i+'" style="width:auto">'+opts+'</select> '+
@@ -225,7 +227,7 @@ function renderPairing(){
 }
 function showInstall(id,name){
  lastCreatedId=id||"";
- if(!name&&DATA){var f=(DATA.servers||[]).filter(function(x){return x.id===id;})[0];if(f)name=f.name;}
+ if(!name&&DATA){var f=(DATA.servers||[]).filter(function(x){return x.id===id;})[0];if(f)name=srvDisplayName(f);}
  var origin=location.origin;
  var cmd="curl -fsSL "+origin+"/dl/install-agent.sh | bash -s -- "+origin;
  document.getElementById("install_cmd").textContent=cmd;
@@ -247,7 +249,7 @@ async function approvePair(i){try{await post("/api/pairing/approve",{agent_id:DA
 async function rejectPair(i){try{await post("/api/pairing/reject",{agent_id:DATA.pairing[i].agent_id});msg("已拒绝");load();}catch(e){msg(e.message,1);}}
 function srvForm(s){
  var th=s.throttle||{},co=s.cutoff||{};
- return '<details class="srv"><summary>'+esc(s.name)+"（"+esc(s.id)+"）</summary>"+
+ return '<details class="srv"><summary>'+srvDisplayHtml(s)+"（"+esc(s.id)+"）</summary>"+
  '<div class="grid">'+
  '<div><label>名称</label><input id="f_name_'+s.id+'" value="'+esc(s.name)+'"></div>'+
  '<div><label>国家代码</label><input id="f_country_'+s.id+'" maxlength="2" value="'+esc(s.country||"")+'"></div>'+
