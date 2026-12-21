@@ -28,6 +28,8 @@ import { computeQuota, normalizeQuotaSettings } from "./quota.js";
 import { fetchAccountUsage, parseUsage, dueUsageSlot } from "./usage.js";
 import { normalizeDomainReminders, domainReminderView, runDomainReminders, nextCycle, reminderStages, isYmd, beijingParts } from "./domain-reminders.js";
 export { normalizeDomainReminders, domainReminderView, runDomainReminders } from "./domain-reminders.js";
+import { geoView, geoNeedsLookup, lookupIpGeo, cleanIp, cleanGeoText } from "./ip-geo.js";
+export { geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh } from "./ip-geo.js";
 import { ICON_512_B64, ICON_192_B64, APPLE_TOUCH_ICON_B64, FAVICON_B64 } from "./icons.js";
 export { VERSION };
 
@@ -671,6 +673,7 @@ export function serverView(srv, st, monthly, sla, nowSec, idx, latestSha = "") {
   return {
     id: srv.id, name: srv.name || srv.id, color: SERVER_COLORS[idx % SERVER_COLORS.length],
     flag: srv.flag || "", country: srv.country || "", tags: srv.tags || [],
+    ...geoView(srv),
     online: !!(lastTs && nowSec - lastTs <= 150), last_ts: lastTs,
     cpu_model: p.cpu_model || "", os: p.os || srv.os || "",
     arch: cleanSysinfo(p.arch) || srv.arch || "", virt: cleanSysinfo(p.virt) || srv.virt || "",
@@ -700,10 +703,27 @@ export function serverView(srv, st, monthly, sla, nowSec, idx, latestSha = "") {
     agent_sha: p.agent_sha || "", agent_latest_sha: latestSha,
   };
 }
+// Auto-sync provider/region for existing servers from their known IP.
+// Cached in the server blob; only a new/changed IP (or a monthly refresh,
+// daily retry after failure) costs an outbound lookup.
+async function syncIpGeo(db, servers, nowSec, fetchFn = fetch) {
+  const due = servers.filter((srv) => geoNeedsLookup(srv, nowSec));
+  if (!due.length) return;
+  await Promise.all(due.map(async (srv) => {
+    const ip = cleanIp(srv.last_ip);
+    let geo = null;
+    try { geo = await lookupIpGeo(ip, fetchFn); } catch { geo = null; }
+    srv.ip_geo = geo ? { ...geo, checked_at: nowSec }
+      : { ip, provider: "", city_zh: "", city_en: "", country: "", ok: false, checked_at: nowSec };
+    if (geo?.country && !srv.country) srv.country = geo.country;
+    await saveServer(db, srv);
+  }));
+}
 async function statePayload(db, settings, nowSec, fetchFn = fetch) {
   await maybeResumeFresh(db, settings, nowSec, fetchFn);
   const monitor = monitorState(settings);
   const servers = await getServers(db);
+  await syncIpGeo(db, servers, nowSec, fetchFn);
   const quota = computeQuota(settings, servers.length, nowSec);
   const stateRows = (await db.prepare("SELECT * FROM state").all()).results || [];
   const states = {};
@@ -979,6 +999,7 @@ export async function handleReport(db, settings, srv, payload, nowSec, fetchFn =
     if (oldIp) ipMsg = `🌐 IP 变更：${srv.name || srv.id} 的出口 IP 从 ${oldIp} 变成了 ${ip}`;
   }
   if (srvChanged) await saveServer(db, srv);
+  await syncIpGeo(db, [srv], nowSec, fetchFn);
   if (ipMsg) {
     if (alertsOf(settings).enabled !== false) await notify(settings, ipMsg, fetchFn, { db, nowSec });
     await addEvent(db, srv.id, "ip", ipMsg, nowSec);
@@ -1116,6 +1137,9 @@ function normalizeServerInput(body, existing = {}) {
     const cc = String(body.country || "").trim().toLowerCase();
     srv.country = /^[a-z]{2}$/.test(cc) ? cc : "";
   }
+  if (body.provider_manual !== undefined) srv.provider_manual = cleanGeoText(body.provider_manual, 32);
+  if (body.region_zh_manual !== undefined) srv.region_zh_manual = cleanGeoText(body.region_zh_manual, 32);
+  if (body.region_en_manual !== undefined) srv.region_en_manual = cleanGeoText(body.region_en_manual, 48);
   if (body.flag !== undefined) srv.flag = String(body.flag || "").replace(/[<>&"'`]/g, "").slice(0, 16);
   if (body.tags !== undefined) srv.tags = Array.isArray(body.tags) ? body.tags.map(String).slice(0, 10) : [];
   if (body.quota_gb !== undefined) srv.quota_gb = Math.max(0, num(body.quota_gb));
@@ -1891,7 +1915,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
       domain_reminders: domainReminderView(domainRemindersOf(settings), nowSec),
       monitor: monitorState(settings),
       quota: computeQuota(settings, (await getServers(db)).length, nowSec),
-      servers: (await getServers(db)).map((srv) => ({ ...srv, show_alive: showDays(srv) })),
+      servers: await (async () => { const list = await getServers(db); await syncIpGeo(db, list, nowSec, fetchFn); return list.map((srv) => ({ ...srv, ...geoView(srv), show_alive: showDays(srv) })); })(),
       pairing: await (async () => { await prunePairing(db, nowSec); return ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts").all()).results || []); })(),
     });
   }

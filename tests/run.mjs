@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -609,7 +609,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261221.3", "single VERSION constant is v20261221.3");
+    eq(VERSION, "v20261221.4", "single VERSION constant is v20261221.4");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1446,6 +1446,66 @@ async function main() {
       { telegram: async () => true, serverchan: async () => true });
     eq(r1.sent.length, 2, "lead=1 single stage sends once per channel");
     ok(r1.sent.every((x) => x.stage === "lead"), "lead=1 dedup stage key");
+  }
+
+  {
+    // provider + region bilingual auto lookup, cache, manual override
+    eq(normalizeProvider("Oracle Cloud Infrastructure"), "Oracle", "provider oracle normalized");
+    eq(normalizeProvider("Dedirock LLC"), "DediRock", "provider dedirock normalized");
+    eq(cityZh("San Jose", "San Jose"), "圣何塞", "city zh map san jose");
+    eq(cityZh("Phoenix", "凤凰城"), "凤凰城", "city zh from api");
+    const geoCalls = [];
+    const geoFetch = async (url) => {
+      geoCalls.push(String(url));
+      const zh = String(url).includes("lang=zh-CN");
+      return { ok: true, json: async () => ({ success: true, country_code: "US",
+        city: zh ? "圣何塞" : "San Jose", region: "California",
+        connection: { org: "Oracle Cloud Infrastructure", isp: "Oracle" } }) };
+    };
+    const g = await lookupIpGeo("170.9.26.154", geoFetch);
+    eq(g.provider, "Oracle", "lookup provider");
+    eq(g.city_zh, "圣何塞", "lookup city zh");
+    eq(g.city_en, "San Jose", "lookup city en");
+    eq(geoCalls.length, 2, "lookup zh+en two calls");
+    eq(await lookupIpGeo("192.168.1.1", geoFetch), null, "private ip never looked up");
+    eq(geoNeedsLookup({ last_ip: "1.2.3.4" }, T0), true, "existing server without geo syncs");
+    eq(geoNeedsLookup({ last_ip: "1.2.3.4", ip_geo: { ip: "1.2.3.4", ok: true, checked_at: T0 } }, T0 + 3600), false, "cached geo not re-looked-up");
+    eq(geoNeedsLookup({ last_ip: "5.6.7.8", ip_geo: { ip: "1.2.3.4", ok: true, checked_at: T0 } }, T0), true, "ip change re-looks-up");
+    const gv = geoView({ provider_manual: "我的服务商", region_zh_manual: "凤凰城",
+      ip_geo: { provider: "Oracle", city_zh: "圣何塞", city_en: "San Jose" } });
+    eq(gv.provider, "我的服务商", "manual provider wins");
+    eq(gv.region_zh, "凤凰城", "manual region zh wins");
+    eq(gv.region_en, "San Jose", "auto region en fills rest");
+    // integration: existing archive with known IP auto-syncs on /api/state,
+    // second view uses cache (no extra lookup), manual override persists
+    const envG = makeEnv(); const { auth: authG } = await setupAdmin(envG);
+    const cg = await req(envG, "/api/settings/servers", { method: "POST", headers: authG, body: { id: "dd2", name: "DD", country: "us" } });
+    await envG.DB.prepare("UPDATE servers SET data = ? WHERE id = 'dd2'")
+      .bind(JSON.stringify({ ...cg.json.server, last_ip: "107.174.123.59" })).run();
+    let callsG = 0;
+    const fetchG = async (url) => { callsG++; const zh = String(url).includes("lang=zh-CN");
+      return { ok: true, json: async () => ({ success: true, country_code: "US",
+        city: zh ? "洛杉矶" : "Los Angeles", connection: { org: "Dedirock LLC", isp: "Dedirock" } }) }; };
+    const stG = await req(envG, "/api/state", { headers: authG, fetchFn: fetchG });
+    const dd2 = stG.json.servers.find((x) => x.id === "dd2");
+    eq(dd2.provider, "DediRock", "existing server provider auto-synced on state");
+    eq(dd2.region_zh, "洛杉矶", "existing server region zh auto-synced");
+    eq(dd2.region_en, "Los Angeles", "existing server region en auto-synced");
+    const callsAfterFirst = callsG;
+    await req(envG, "/api/state", { headers: authG, fetchFn: fetchG });
+    eq(callsG, callsAfterFirst, "cached: no lookup on later views");
+    await req(envG, "/api/settings/servers/dd2", { method: "PUT", headers: authG,
+      body: { provider_manual: "手动商", region_zh_manual: "圣何塞", region_en_manual: "San Jose" } });
+    const stG2 = await req(envG, "/api/state", { headers: authG, fetchFn: fetchG });
+    const dd2b = stG2.json.servers.find((x) => x.id === "dd2");
+    eq(dd2b.provider, "手动商", "manual provider shown on card");
+    eq(dd2b.region_zh, "圣何塞", "manual region shown on card");
+    await req(envG, "/api/settings/servers/dd2", { method: "PUT", headers: authG,
+      body: { provider_manual: "", region_zh_manual: "", region_en_manual: "" } });
+    const stG3 = await req(envG, "/api/state", { headers: authG, fetchFn: fetchG });
+    eq(stG3.json.servers.find((x) => x.id === "dd2").provider, "DediRock", "clearing manual restores auto");
+    ok(DASHBOARD_HTML.includes("providerPrefix") && DASHBOARD_HTML.includes("regionBadge"), "dashboard provider prefix + region badge");
+    ok(SETTINGS_HTML.includes("f_provider_") && SETTINGS_HTML.includes("f_region_zh_") && SETTINGS_HTML.includes("provider_manual"), "settings manual provider/region fields");
   }
 console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
