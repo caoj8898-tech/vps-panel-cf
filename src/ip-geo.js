@@ -142,7 +142,12 @@ export function geoNeedsLookup(srv, nowSec) {
   const g = (srv && typeof srv.ip_geo === "object" && srv.ip_geo) || {};
   if (g.ip !== ip) return true;
   const age = nowSec - Number(g.checked_at || 0);
-  return g.ok ? age > 30 * 86400 : age > 3600;
+  // A failed lookup must not hide provider/region for an hour/day: the
+  // next state view after a minute forces a fresh multi-source lookup.
+  // Partial results (provider or city missing) also retry hourly.
+  if (!g.ok) return age > 60;
+  if (!cleanGeoText(g.provider, 32) || !(cleanGeoText(g.city_zh, 32) || cleanGeoText(g.city_en, 48))) return age > 3600;
+  return age > 30 * 86400;
 }
 
 async function fetchJson(fetchFn, url) {
@@ -153,34 +158,60 @@ async function fetchJson(fetchFn, url) {
   return typeof r.json === "function" ? await r.json() : null;
 }
 
+function geoResult(clean, providerRaw, ispRaw, cityRaw, countryRaw, zhRaw = "") {
+  const cityEn = cleanGeoText(cityRaw, 48);
+  const zhCity = cityZh(cityEn, zhRaw);
+  const provider = normalizeProvider(providerRaw, ispRaw);
+  const country = /^[a-z]{2}$/i.test(String(countryRaw || "")) ? String(countryRaw).toLowerCase() : "";
+  if (!provider && !cityEn && !zhCity) return null;
+  return { ip: clean, provider, city_zh: zhCity, city_en: cityEn, country, ok: true };
+}
+
 export async function lookupIpGeo(ip, fetchFn = fetch) {
   const clean = cleanIp(ip);
   if (!clean) return null;
-  const fields = "success,country_code,region,city,connection";
-  const base = `https://ipwho.is/${encodeURIComponent(clean)}?fields=${fields}`;
-  const [zh, en] = await Promise.all([
-    fetchJson(fetchFn, `${base}&lang=zh-CN`).catch(() => null),
-    fetchJson(fetchFn, `${base}&lang=en`).catch(() => null),
-  ]);
-  const d = en?.success ? en : (zh?.success ? zh : null);
-  if (!d) {
-    // Fallbacks: ipwho.is may block some datacenter egress (e.g. Workers).
-    for (const url of [`https://ipapi.co/${encodeURIComponent(clean)}/json/`,
-                       `https://api.ip.sb/geoip/${encodeURIComponent(clean)}`]) {
-      try {
-        const j = await fetchJson(fetchFn, url);
-        const city = cleanGeoText(j?.city, 48);
-        const provider = normalizeProvider(j?.org || j?.organization || j?.isp, j?.isp);
-        const country = /^[a-z]{2}$/i.test(String(j?.country_code || j?.country || "")) ? String(j.country_code || j.country).toLowerCase() : "";
-        if (provider || city) return { ip: clean, provider, city_zh: cityZh(city, ""), city_en: city, country, ok: true };
-      } catch { }
-    }
-    return null;
-  }
-  const cityEn = cleanGeoText(en?.city || zh?.city, 48);
-  const zhCity = cityZh(cityEn, zh?.city);
-  const provider = normalizeProvider(d.connection?.org, d.connection?.isp);
-  const country = /^[a-z]{2}$/i.test(String(d.country_code || "")) ? String(d.country_code).toLowerCase() : "";
-  if (!provider && !cityEn && !zhCity) return null;
-  return { ip: clean, provider, city_zh: zhCity, city_en: cityEn, country, ok: true };
+  const e = encodeURIComponent(clean);
+  // Query every source in parallel and take the first usable answer.
+  // Sequential fallbacks let one blocked/slow source (Workers egress is
+  // blocked by some free geo APIs) stall or poison the whole lookup.
+  const attempts = [
+    (async () => {
+      const fields = "success,country_code,region,city,connection";
+      const base = `https://ipwho.is/${e}?fields=${fields}`;
+      const [zh, en] = await Promise.all([
+        fetchJson(fetchFn, `${base}&lang=zh-CN`).catch(() => null),
+        fetchJson(fetchFn, `${base}&lang=en`).catch(() => null),
+      ]);
+      const d = en?.success ? en : (zh?.success ? zh : null);
+      if (!d) return null;
+      return geoResult(clean, d.connection?.org, d.connection?.isp,
+        en?.city || zh?.city, d.country_code, zh?.city);
+    })(),
+    (async () => {
+      const j = await fetchJson(fetchFn, `https://ipapi.co/${e}/json/`);
+      if (j?.error) return null;
+      return geoResult(clean, j?.org || j?.organization, j?.isp, j?.city, j?.country_code || j?.country);
+    })(),
+    (async () => {
+      const j = await fetchJson(fetchFn, `https://api.ip.sb/geoip/${e}`);
+      return geoResult(clean, j?.organization || j?.org, j?.isp, j?.city, j?.country_code || j?.country);
+    })(),
+    (async () => {
+      const j = await fetchJson(fetchFn, `https://api.ipapi.is/?q=${e}`);
+      return geoResult(clean, j?.company?.name || j?.asn?.org, j?.company?.name,
+        j?.location?.city, j?.location?.country_code);
+    })(),
+    (async () => {
+      const j = await fetchJson(fetchFn, `https://ipinfo.io/${e}/json`);
+      return geoResult(clean, j?.org, j?.org, j?.city, j?.country);
+    })(),
+    (async () => {
+      const j = await fetchJson(fetchFn, `https://freeipapi.com/api/json/${e}`);
+      return geoResult(clean, j?.isp || j?.organization, j?.isp, j?.cityName || j?.city, j?.countryCode);
+    })(),
+  ];
+  const results = await Promise.all(attempts.map((a) => a.catch(() => null)));
+  // Prefer a complete answer (provider + city); otherwise any usable one.
+  return results.find((r) => r && r.provider && (r.city_en || r.city_zh)) ||
+         results.find(Boolean) || null;
 }

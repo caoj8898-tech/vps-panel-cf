@@ -609,7 +609,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261221.5", "single VERSION constant is v20261221.5");
+    eq(VERSION, "v20261221.6", "single VERSION constant is v20261221.6");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1466,11 +1466,19 @@ async function main() {
     eq(g.provider, "Oracle", "lookup provider");
     eq(g.city_zh, "圣何塞", "lookup city zh");
     eq(g.city_en, "San Jose", "lookup city en");
-    eq(geoCalls.length, 2, "lookup zh+en two calls");
+    ok(geoCalls.length >= 2, "lookup multi-source parallel calls");
     eq(await lookupIpGeo("192.168.1.1", geoFetch), null, "private ip never looked up");
     eq(geoNeedsLookup({ last_ip: "1.2.3.4" }, T0), true, "existing server without geo syncs");
     eq(geoNeedsLookup({ last_ip: "1.2.3.4", ip_geo: { ip: "1.2.3.4", ok: true, checked_at: T0 } }, T0 + 3600), false, "cached geo not re-looked-up");
     eq(geoNeedsLookup({ last_ip: "5.6.7.8", ip_geo: { ip: "1.2.3.4", ok: true, checked_at: T0 } }, T0), true, "ip change re-looks-up");
+    eq(geoNeedsLookup({ last_ip: "1.2.3.4", ip_geo: { ip: "1.2.3.4", ok: false, checked_at: T0 } }, T0 + 61), true, "failed lookup forces retry after a minute");
+    eq(geoNeedsLookup({ last_ip: "1.2.3.4", ip_geo: { ip: "1.2.3.4", ok: true, provider: "", city_en: "", checked_at: T0 } }, T0 + 3601), true, "partial lookup retries hourly");
+    const gAlt = await lookupIpGeo("107.174.123.59", async (url) => {
+      if (String(url).includes("ipapi.is")) return { ok: true, json: async () => ({ company: { name: "Dedirock LLC" }, location: { city: "Los Angeles", country_code: "US" } }) };
+      throw new Error("blocked");
+    });
+    eq(gAlt.provider, "DediRock", "fallback source provider when ipwho blocked");
+    eq(gAlt.city_zh, "洛杉矶", "fallback source city zh");
     const gv = geoView({ provider_manual: "我的服务商", region_zh_manual: "凤凰城",
       ip_geo: { provider: "Oracle", city_zh: "圣何塞", city_en: "San Jose" } });
     eq(gv.provider, "我的服务商", "manual provider wins");

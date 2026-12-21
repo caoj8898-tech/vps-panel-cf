@@ -723,7 +723,6 @@ async function statePayload(db, settings, nowSec, fetchFn = fetch) {
   await maybeResumeFresh(db, settings, nowSec, fetchFn);
   const monitor = monitorState(settings);
   const servers = await getServers(db);
-  await syncIpGeo(db, servers, nowSec, fetchFn);
   const quota = computeQuota(settings, servers.length, nowSec);
   const stateRows = (await db.prepare("SELECT * FROM state").all()).results || [];
   const states = {};
@@ -734,6 +733,16 @@ async function statePayload(db, settings, nowSec, fetchFn = fetch) {
     if (r.payloadObj._sla_mask === undefined && num(r.last_ts)) needLegacySla = true;
     states[r.server_id] = r;
   }
+  // Force provider/region sync on every state view for existing servers:
+  // fall back to the IP in the latest agent payload when the archive has
+  // no last_ip yet, so the lookup is never skipped for a known machine.
+  for (const srv of servers) {
+    if (!cleanIp(srv.last_ip)) {
+      const payloadIp = cleanIp(states[srv.id]?.payloadObj?.ip);
+      if (payloadIp) srv.last_ip = payloadIp;
+    }
+  }
+  await syncIpGeo(db, servers, nowSec, fetchFn);
   const legacy = needLegacySla ? await legacySlaMasks(db, nowSec) : {};
   const monthlyRows = (await db.prepare("SELECT server_id, period, rx_bytes, tx_bytes FROM monthly WHERE period >= ?")
     .bind(beijingDateStr(nowSec - 70 * 86400)).all()).results || [];
