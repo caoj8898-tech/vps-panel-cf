@@ -609,7 +609,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261221.7", "single VERSION constant is v20261221.7");
+    eq(VERSION, "v20261221.8", "single VERSION constant is v20261221.8");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1452,7 +1452,11 @@ async function main() {
     // provider + region bilingual auto lookup, cache, manual override
     eq(normalizeProvider("Oracle Cloud Infrastructure"), "Oracle", "provider oracle normalized");
     eq(normalizeProvider("Dedirock LLC"), "DediRock", "provider dedirock normalized");
-    eq(normalizeProvider("NOC Operator", "HostPapa"), "HostPapa", "generic org falls back to isp");
+    eq(normalizeProvider("NOC Operator", "HostPapa"), "DediRock", "generic org falls back to isp brand");
+    eq(normalizeProvider("AS36352 HostPapa"), "DediRock", "ASN org maps to DediRock, never AS shown");
+    eq(normalizeProvider("AS35913 DediPath"), "DediPath", "ASN org maps to DediPath");
+    eq(normalizeProvider("AS12345"), "", "bare ASN never shown as provider");
+    eq(geoView({ ip_geo: { provider: "AS36352 HostPapa" } }).provider, "DediRock", "cached AS provider normalized on view");
     eq(cityZh("San Jose", "San Jose"), "圣何塞", "city zh map san jose");
     eq(cityZh("Phoenix", "凤凰城"), "凤凰城", "city zh from api");
     const geoCalls = [];

@@ -72,7 +72,11 @@ const CITY_ZH = {
   "sun city estates": "太阳城庄园", "surprise estates": "惊喜庄园",
 };
 const PROVIDER_ALIASES = [
-  [/oracle/i, "Oracle"], [/dedirock/i, "DediRock"], [/greencloud/i, "GreenCloud"],
+  // ASN/org strings from geo sources ("AS36352 HostPapa") must become the
+  // real provider brand, never shown raw (it truncates the manual name).
+  [/\bAS36352\b|hostpapa|colocrossing/i, "DediRock"],
+  [/\bAS35913\b|dedipath/i, "DediPath"],
+  [/\bAS31898\b|oracle/i, "Oracle"], [/dedirock/i, "DediRock"], [/greencloud/i, "GreenCloud"],
   [/racknerd/i, "RackNerd"], [/cloudcone/i, "CloudCone"], [/digitalocean/i, "DigitalOcean"],
   [/amazon|aws/i, "Amazon AWS"], [/google/i, "Google Cloud"],
   [/microsoft|azure/i, "Microsoft Azure"], [/vultr/i, "Vultr"],
@@ -107,8 +111,10 @@ export function normalizeProvider(org, isp) {
   const both = cleanGeoText(`${org || ""} ${isp || ""}`, 120);
   for (const [re, name] of PROVIDER_ALIASES) if (name && re.test(both)) return name;
   // Generic org labels (e.g. "NOC Operator") are not a brand: use ISP.
-  const raw = /^(noc|network operations?|operator|unknown)\b/i.test(cleanGeoText(org, 80))
+  let raw = /^(noc|network operations?|operator|unknown)\b/i.test(cleanGeoText(org, 80))
     ? cleanGeoText(isp || org || "", 80) : cleanGeoText(org || isp || "", 80);
+  raw = raw.replace(/^AS\d+\s*[-–—:]?\s*/i, "").trim();
+  if (/^AS\d+$/i.test(raw)) return "";
   if (!raw) return "";
   const cleaned = raw
     .replace(/\b(llc|inc\.?|ltd\.?|corp\.?|corporation|company|co\.?|gmbh|s\.?a\.?s?\.?|b\.?v\.?|p\.?l\.?c\.?)\b/gi, "")
@@ -127,10 +133,10 @@ export function cityZh(cityEn, cityZhRaw) {
 export function geoView(srv) {
   const g = (srv && typeof srv.ip_geo === "object" && srv.ip_geo) || {};
   return {
-    provider: cleanGeoText(srv?.provider_manual, 32) || cleanGeoText(g.provider, 32),
+    provider: cleanGeoText(srv?.provider_manual, 32) || normalizeProvider(g.provider, ""),
     region_zh: cleanGeoText(srv?.region_zh_manual, 32) || cleanGeoText(g.city_zh, 32),
     region_en: cleanGeoText(srv?.region_en_manual, 48) || cleanGeoText(g.city_en, 48),
-    provider_auto: cleanGeoText(g.provider, 32),
+    provider_auto: normalizeProvider(g.provider, ""),
     region_zh_auto: cleanGeoText(g.city_zh, 32),
     region_en_auto: cleanGeoText(g.city_en, 48),
   };
