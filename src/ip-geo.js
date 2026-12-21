@@ -104,9 +104,12 @@ export function cleanGeoText(v, max = 48) {
 }
 
 export function normalizeProvider(org, isp) {
-  const raw = cleanGeoText(org || isp || "", 80);
+  const both = cleanGeoText(`${org || ""} ${isp || ""}`, 120);
+  for (const [re, name] of PROVIDER_ALIASES) if (name && re.test(both)) return name;
+  // Generic org labels (e.g. "NOC Operator") are not a brand: use ISP.
+  const raw = /^(noc|network operations?|operator|unknown)\b/i.test(cleanGeoText(org, 80))
+    ? cleanGeoText(isp || org || "", 80) : cleanGeoText(org || isp || "", 80);
   if (!raw) return "";
-  for (const [re, name] of PROVIDER_ALIASES) if (name && re.test(raw)) return name;
   const cleaned = raw
     .replace(/\b(llc|inc\.?|ltd\.?|corp\.?|corporation|company|co\.?|gmbh|s\.?a\.?s?\.?|b\.?v\.?|p\.?l\.?c\.?)\b/gi, "")
     .replace(/\b(technologies|technology|solutions|networks|network|systems|hosting|cloud|datacenter|data center|internet services?)\b/gi, "")
