@@ -26,6 +26,8 @@ import { VERSION } from "./version.js";
 import { themeSnippet, lightBgColor } from "./theme.js";
 import { computeQuota, normalizeQuotaSettings } from "./quota.js";
 import { fetchAccountUsage, parseUsage, dueUsageSlot } from "./usage.js";
+import { normalizeDomainReminders, domainReminderView, runDomainReminders, nextCycle, reminderStages, isYmd, beijingParts } from "./domain-reminders.js";
+export { normalizeDomainReminders, domainReminderView, runDomainReminders } from "./domain-reminders.js";
 import { ICON_512_B64, ICON_192_B64, APPLE_TOUCH_ICON_B64, FAVICON_B64 } from "./icons.js";
 export { VERSION };
 
@@ -738,7 +740,7 @@ async function statePayload(db, settings, nowSec, fetchFn = fetch) {
   if (monitor.paused) for (const v of views) { v.online = false; v.paused = true; }
   const events = ((await db.prepare("SELECT ts, server_id, kind, text FROM events ORDER BY ts DESC, id DESC LIMIT 30").all()).results || []);
   const pairing = monitor.paused ? [] : ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts LIMIT 50").all()).results || []);
-  return { servers: views, events, pairing, quota, monitor };
+  return { servers: views, events, pairing, quota, monitor, domain_reminder_enabled: domainRemindersOf(settings).enabled };
 }
 
 // ---------- history / compare ----------
@@ -1236,6 +1238,7 @@ async function exportData(db, settings, opts, nowSec) {
       monitor_resumed_at: monitorState(settings).resumed_at,
       monitor_resume_fresh_at: monitorState(settings).fresh_at,
       serverchan_daily: settings.serverchan_daily || "",
+      domain_reminders: domainRemindersOf(settings),
     },
     servers, monthly, bindings,
   };
@@ -1350,6 +1353,11 @@ export async function importData(db, data, nowSec) {
       if (typeof settingsIn.alerts !== "object") return bad("导入字段 alerts 格式不对");
       setS("alerts", JSON.stringify(settingsIn.alerts));
     }
+    if (settingsIn.domain_reminders !== undefined) {
+      if (!settingsIn.domain_reminders || typeof settingsIn.domain_reminders !== "object" || Array.isArray(settingsIn.domain_reminders))
+        return bad("导入字段 domain_reminders 格式不对");
+      setS("domain_reminders", JSON.stringify(normalizeDomainReminders(settingsIn.domain_reminders)));
+    }
     const pwd = settingsIn.dashboard_password || "";
     if (hasUsableLogin) {
       // Keep current username/password hash exactly as-is; ignore any
@@ -1450,15 +1458,78 @@ export async function importData(db, data, nowSec) {
   };
 }
 
+// ---------- domain expiry reminders ----------
+// Bypass normal alert routing: Telegram and ServerChan (方糖) are sent
+// simultaneously, each counting its own 3 successful days. ServerChan
+// respects the shared 5/day free quota (normal alerts included): quota
+// full -> defer to tomorrow without counting. Successful ServerChan
+// sends count into serverchan_daily like normal alerts.
+export function domainRemindersOf(settings) {
+  return normalizeDomainReminders(settings.domain_reminders || "{}");
+}
+async function runDomainReminderTick(db, settings, nowSec, fetchFn) {
+  const cfg = domainRemindersOf(settings);
+  if (!cfg.enabled || !cfg.domains.length) return [];
+  const alerts = alertsOf(settings);
+  const tg = alerts.telegram || {};
+  const title = siteTitle(settings);
+  const daily = serverchanDaily(settings, nowSec);
+  let reserved = 0;
+  const senders = {
+    telegram: async (text) => {
+      if (!(tg.bot_token && tg.chat_id)) return false;
+      try {
+        const r = await fetchFn(`https://api.telegram.org/bot${tg.bot_token}/sendMessage`, {
+          method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ chat_id: String(tg.chat_id), text: `[${title}] ${text}` }).toString(),
+        });
+        return !!(r && r.ok);
+      } catch { return false; }
+    },
+    serverchan: async (text) => {
+      if (!alerts.serverchan_sendkey) return false;
+      if (daily.used + reserved >= SERVERCHAN_DAILY_LIMIT) return null; // quota full: defer
+      reserved += 1; // reserve synchronously so parallel domains cannot overshoot
+      try {
+        const full = `[${title}] ${text}`;
+        const [first, ...rest] = full.split("\n");
+        const r = await fetchFn(`https://sctapi.ftqq.com/${alerts.serverchan_sendkey}.send`, {
+          method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ title: first, desp: rest.join("\n") || first }).toString(),
+        });
+        if (r && r.ok) { daily.used += 1; reserved -= 1; return true; }
+        reserved -= 1; return false;
+      } catch { reserved -= 1; return false; }
+    },
+  };
+  const beforeDaily = settings.serverchan_daily || "";
+  const { sent, changed } = await runDomainReminders(cfg, nowSec, senders);
+  if (changed) {
+    settings.domain_reminders = JSON.stringify(cfg);
+    await setSetting(db, "domain_reminders", settings.domain_reminders);
+  }
+  const dailyStr = JSON.stringify({ date: daily.date, count: daily.used });
+  if (dailyStr !== beforeDaily && sent.some((x) => x.channel === "serverchan")) {
+    settings.serverchan_daily = dailyStr;
+    await setSetting(db, "serverchan_daily", dailyStr);
+  }
+  for (const x of sent)
+    await addEvent(db, "", "domain", `⏰ 域名到期提醒已发（${x.channel === "telegram" ? "Telegram" : "方糖"} 第 ${x.count}/3 天）：${x.domain}`, nowSec);
+  return sent;
+}
+
 // ---------- cron: alerts + prune ----------
 export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetchFn = fetch) {
   const db = env.DB;
   const settings = await getSettings(db);
+  // Domain expiry reminders are independent of server monitoring: they
+  // run with zero servers and while the monitor master switch is paused.
+  const domainSent = await runDomainReminderTick(db, settings, nowSec, fetchFn);
   if (monitorState(settings).paused) {
     // Master switch off: no offline/traffic/disk/expiry alerts, no usage
     // calibration and no pruning writes. Data is retained as-is; the
     // 2-minute cron invocation itself is the only remaining cost.
-    return { sent: [], usage: null, paused: true };
+    return { sent: [], usage: null, paused: true, domain_sent: domainSent };
   }
   const alerts = alertsOf(settings);
   const sent = [];
@@ -1582,7 +1653,7 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
   await db.prepare("DELETE FROM pair_hits WHERE ip IN (SELECT ip FROM pair_hits LIMIT -1 OFFSET 1000)").run();
   await db.prepare("DELETE FROM login_fails WHERE locked_until < ? AND alerted_ts < ?").bind(nowSec - 86400, nowSec - 86400).run();
   await prunePairing(db, nowSec);
-  return { sent, usage: usageCheck };
+  return { sent, usage: usageCheck, domain_sent: domainSent };
 }
 
 // ---------- router ----------
@@ -1817,6 +1888,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
       dashboard_user: settings.dashboard_user || "admin",
       alerts: alertsOf(settings),
       serverchan_today: serverchanDaily(settings, nowSec),
+      domain_reminders: domainReminderView(domainRemindersOf(settings), nowSec),
       monitor: monitorState(settings),
       quota: computeQuota(settings, (await getServers(db)).length, nowSec),
       servers: (await getServers(db)).map((srv) => ({ ...srv, show_alive: showDays(srv) })),
@@ -1919,6 +1991,76 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     };
     await setSetting(db, "alerts", JSON.stringify(alerts));
     return json({ ok: true, alerts });
+  }
+  if (path === "/api/settings/domain-reminders" && method === "POST") {
+    const { data, error } = await readJson(req);
+    if (error) return json({ error: "请求格式不对" }, error);
+    const cfg = domainRemindersOf(settings);
+    const action = String(data.action || "");
+    const findDomain = () => cfg.domains.find((d) => d.id === String(data.id || ""));
+    const validDomainInput = (domain, start, expiry) => {
+      const dm = String(domain || "").trim().toLowerCase();
+      if (!/^(?=.{1,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(dm))
+        return "域名格式不对，要像 example.com";
+      if (!isYmd(start) || !isYmd(expiry)) return "开始时间和到期时间都要填（年-月-日）";
+      if (!(start < expiry)) return "到期时间要晚于开始时间";
+      return "";
+    };
+    if (action === "toggle") {
+      if (typeof data.enabled !== "boolean") return json({ error: "enabled 必须是 true 或 false" }, 400);
+      cfg.enabled = data.enabled;
+    } else if (action === "lead") {
+      const lead = Math.trunc(num(data.lead_months));
+      if (!(lead >= 1 && lead <= 12)) return json({ error: "提前月数填 1-12" }, 400);
+      cfg.lead_months = lead;
+    } else if (action === "add") {
+      const err = validDomainInput(data.domain, data.start, data.expiry);
+      if (err) return json({ error: err }, 400);
+      const dm = String(data.domain).trim().toLowerCase();
+      if (cfg.domains.some((d) => d.domain === dm)) return json({ error: "这个域名已经添加过了" }, 409);
+      if (cfg.domains.length >= 20) return json({ error: "域名最多添加 20 个" }, 400);
+      cfg.domains.push({ id: "d" + randToken(6), domain: dm, start: data.start, expiry: data.expiry,
+        last_activated_at: 0, prev: null, rounds: {} });
+    } else if (action === "update") {
+      const d = findDomain();
+      if (!d) return json({ error: "域名不存在" }, 404);
+      const err = validDomainInput(data.domain, data.start, data.expiry);
+      if (err) return json({ error: err }, 400);
+      const dm = String(data.domain).trim().toLowerCase();
+      if (cfg.domains.some((x) => x.id !== d.id && x.domain === dm)) return json({ error: "这个域名已经添加过了" }, 409);
+      if (dm !== d.domain || data.start !== d.start || data.expiry !== d.expiry) {
+        d.domain = dm; d.start = data.start; d.expiry = data.expiry;
+        d.rounds = {}; d.prev = null; // dates changed: reminder rounds restart
+      }
+    } else if (action === "delete") {
+      const d = findDomain();
+      if (!d) return json({ error: "域名不存在" }, 404);
+      cfg.domains = cfg.domains.filter((x) => x.id !== d.id);
+    } else if (action === "activate") {
+      const d = findDomain();
+      if (!d) return json({ error: "域名不存在" }, 404);
+      const first = reminderStages(d.expiry, cfg.lead_months)[0];
+      if (beijingParts(nowSec).date < first.date)
+        return json({ error: `还没到提醒时间（${first.date} 开始），按钮暂时不能点` }, 409);
+      const nc = nextCycle(d.start, d.expiry);
+      d.prev = { start: d.start, expiry: d.expiry, last_activated_at: d.last_activated_at, rounds: d.rounds };
+      d.start = nc.start; d.expiry = nc.expiry; d.rounds = {};
+      d.last_activated_at = nowSec;
+      await addEvent(db, "", "domain", `✅ 域名已激活并滚到下一周期：${d.domain}（${d.start} ～ ${d.expiry}）`, nowSec);
+    } else if (action === "undo") {
+      const d = findDomain();
+      if (!d) return json({ error: "域名不存在" }, 404);
+      if (!d.prev) return json({ error: "没有可恢复的上一周期" }, 409);
+      d.start = d.prev.start; d.expiry = d.prev.expiry;
+      d.last_activated_at = d.prev.last_activated_at; d.rounds = d.prev.rounds || {};
+      d.prev = null;
+      await addEvent(db, "", "domain", `↩️ 域名已恢复上一周期：${d.domain}（${d.start} ～ ${d.expiry}），本轮提醒继续`, nowSec);
+    } else {
+      return json({ error: "未知操作" }, 400);
+    }
+    settings.domain_reminders = JSON.stringify(cfg);
+    await setSetting(db, "domain_reminders", settings.domain_reminders);
+    return json({ ok: true, domain_reminders: domainReminderView(cfg, nowSec) });
   }
   if (path === "/api/settings/alerts/test" && method === "POST") {
     const res = await notify(settings, "✅ vps-panel-cf 测试推送：告警通道配置成功", fetchFn, { db, nowSec, allChannels: true });

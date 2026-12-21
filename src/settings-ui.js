@@ -58,6 +58,19 @@ input[type=range]:disabled{opacity:.55}
 .pausedbanner.show{display:block}
 #q_controls.paused{opacity:.45}
 .pw{position:relative}.pw input{padding-right:46px}.pw .eye{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:38px;height:34px;margin:0;padding:0;background:transparent;color:#8a97a5;display:flex;align-items:center;justify-content:center;border-radius:8px}.pw .eye svg{width:22px;height:22px}.pw .eye.on{color:#2563eb}.pw .eye .slash{display:block}.pw .eye.on .slash{display:none}
+.domrow{border-top:1px dashed #edf1f4;padding:12px 0}
+.domhead{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.domhead b{font-size:15px;word-break:break-all}
+.dommeta{font-size:12.5px;color:#8a97a5;line-height:1.65;margin-top:6px}
+button:disabled{background:#e9e9ea;color:#a7b0ba;cursor:not-allowed}
+.modalwrap{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:120;align-items:center;justify-content:center;padding:20px}
+.modalwrap.show{display:flex}
+.modal{background:#fff;color:#2b3440;border-radius:16px;padding:20px 18px;max-width:360px;width:100%;text-align:center;box-shadow:0 12px 36px rgba(0,0,0,.3)}
+.modal h3{margin:0 0 10px;font-size:16px}
+.modal p{font-size:13.5px;color:#66788c;line-height:1.7;margin:0}
+.modal .mbtns{display:flex;gap:10px;margin-top:16px}
+.modal .mbtns button{flex:1;margin:0}
+@media(prefers-color-scheme:dark){.modal{background:#1c1c1e;color:#e5e5ea}.modal p{color:#aeaeb2}button:disabled{background:#2c2c2e}}
 @media(prefers-color-scheme:dark){#install_card{background:#16233a!important;border-color:#2c4a7c!important}body{background:#000;color:#e5e5ea}.card{background:#1c1c1e;border-color:#38383a}input,select,textarea{background:#2c2c2e;border-color:#38383a;color:#fff}label{color:#aeaeb2}button.ghost{background:#1c1c1e}.srv{border-color:#38383a}}
 </style></head><body__BG_STYLE__><div class="wrap">
 <h1><a class="backbtn" href="/">‹ 返回</a> 设置</h1><div class="msg" id="msg"></div><div id="toast" role="status"></div>
@@ -149,6 +162,19 @@ input[type=range]:disabled{opacity:.55}
 <button id="import_btn" onclick="importBackup()">粘贴导入</button>
 <div class="msg" id="import_msg"></div>
 <small>备份含服务器、历史、SLA、事件和告警状态；再大也会自动分页导出、分批导入。备份里含服务器 Token 和推送密钥，别发给别人。</small></div>
+<div class="card" id="domain_card"><h2>域名到期提醒</h2>
+<div class="swrow" style="border-top:0"><span>域名到期提醒<small style="display:block;margin-top:3px">没有挂任何 VPS、监控总开关关了，也会提醒；Telegram 和方糖同时发，各连发 3 天</small></span><span class="swstate" id="st_domain_on">开启</span><label class="switch"><input type="checkbox" id="domain_on" checked onchange="toggleDomainReminders(this)"><span class="track"></span><span class="knob"></span></label></div>
+<div style="display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap"><span>提前</span><input id="domain_lead" type="number" min="1" max="12" step="1" value="2" style="width:76px"><span>个月提醒</span><button class="ghost" style="margin:0" onclick="saveDomainLead()">保存</button><small>默认 2 个月，所有域名共用</small></div>
+<div id="domain_list"></div>
+<div class="domrow"><b style="font-size:14px">手动添加域名</b>
+<div class="grid">
+<div><label>域名</label><input id="nd_domain" placeholder="example.com" autocapitalize="none"></div>
+<div><label>开始时间</label><input id="nd_start" type="date"></div>
+<div><label>到期时间</label><input id="nd_expiry" type="date"></div>
+</div><button onclick="addDomain()">＋ 添加域名</button></div>
+<small>系统按开始～到期自动算有效期年限，每周期到期前提前所填月数开始提醒（北京时间上午 9 点后发）；没点「今年已激活」时，1 个月、7 天、到期当天再各提醒一轮。Telegram 和方糖同时发、没有先后顺序，每轮每通道连发 3 个成功天数，没发成功不算、第二天继续；方糖当天免费额度用完就顺延到第二天，直到成功连发满 3 天。</small></div>
+<div class="modalwrap" id="domain_modal"><div class="modal"><h3 id="dm_title"></h3><p id="dm_text"></p>
+<div class="mbtns"><button class="ghost" onclick="closeDomainModal(false)">取消</button><button id="dm_ok" onclick="closeDomainModal(true)"></button></div></div></div>
 <div class="version-footer" style="text-align:center;color:#8a97a5;font-size:12px;padding:4px 0 10px">Vps Panel CF __VERSION__</div>
 </div>
 <script>
@@ -179,7 +205,7 @@ async function load(){
  document.getElementById("a_sckey").value=a.serverchan_sendkey||"";
  document.getElementById("a_webhook").value=a.webhook_url||"";
  var sc=DATA.serverchan_today||{used:0,limit:5};document.getElementById("a_sc_today").textContent="今日方糖已用 "+sc.used+"/"+sc.limit+(sc.used>=sc.limit?"，今天后面的告警走 Telegram":"");
- renderPairing();renderServers();renderMonitor(DATA.monitor);renderQuota(DATA.quota);
+ renderPairing();renderServers();renderMonitor(DATA.monitor);renderQuota(DATA.quota);renderDomains(DATA.domain_reminders);
 }
 var lastCreatedId="";
 function pairTime(ts){if(!ts)return "";var d=new Date((Number(ts)+8*3600)*1000),p2=function(n){return String(n).padStart(2,"0");};return "申请于 "+p2(d.getUTCMonth()+1)+"-"+p2(d.getUTCDate())+" "+p2(d.getUTCHours())+":"+p2(d.getUTCMinutes())+"（北京时间）";}
@@ -339,6 +365,100 @@ async function saveQuota(){
   var m=document.getElementById("quota_msg");if(m){m.textContent="额度设置已保存，密度已按 "+d.quota.effective_count+" 台计算";m.className="msg";}
   msg("额度设置已保存");
  }catch(e){msg(e.message,1);}
+}
+
+var domainModalCb=null;
+function showDomainModal(title,text,okText,danger,cb){
+ document.getElementById("dm_title").textContent=title;
+ document.getElementById("dm_text").innerHTML=text;
+ var ok=document.getElementById("dm_ok");ok.textContent=okText;ok.className=danger?"danger":"";
+ domainModalCb=cb;document.getElementById("domain_modal").className="modalwrap show";
+}
+function closeDomainModal(yes){
+ document.getElementById("domain_modal").className="modalwrap";
+ var cb=domainModalCb;domainModalCb=null;if(cb)cb(yes);
+}
+async function domainPost(body){
+ var d=await post("/api/settings/domain-reminders",body);
+ if(DATA)DATA.domain_reminders=d.domain_reminders;
+ renderDomains(d.domain_reminders);return d;
+}
+function renderDomains(dr){
+ if(!dr)return;
+ var on=dr.enabled!==false;
+ document.getElementById("domain_on").checked=on;
+ document.getElementById("st_domain_on").textContent=on?"开启":"关闭";
+ document.getElementById("domain_lead").value=dr.lead_months||2;
+ var list=dr.domains||[];
+ document.getElementById("domain_list").innerHTML=list.length?list.map(function(d){
+  return '<div class="domrow"><div class="domhead"><b>'+esc(d.domain)+'</b>'+
+  '<button style="margin:0;flex:none" '+(d.can_activate?'':'disabled ')+'data-id="'+d.id+'" onclick="activateDomain(this.dataset.id)">'+(d.last_activated_at&&!d.can_activate?'今年已激活 ✓':'今年已激活')+'</button></div>'+
+  '<div class="grid"><div><label>域名</label><input id="dm_domain_'+d.id+'" value="'+esc(d.domain)+'" autocapitalize="none"></div>'+
+  '<div><label>开始时间</label><input id="dm_start_'+d.id+'" type="date" value="'+esc(d.start)+'"></div>'+
+  '<div><label>到期时间</label><input id="dm_expiry_'+d.id+'" type="date" value="'+esc(d.expiry)+'"></div></div>'+
+  '<div class="dommeta">有效期自动算：<b>'+esc(d.validity)+'</b> · 下次提醒：<b>'+esc(d.next_reminder)+'</b>'+
+  (d.can_activate?'':'<br>'+esc(d.activate_from)+' 开始提醒后「今年已激活」按钮才亮')+
+  (d.last_activated_text?'<br>上次点「已激活」：'+esc(d.last_activated_text)+'（北京时间）':'')+'</div>'+
+  '<button class="ghost" data-id="'+d.id+'" onclick="saveDomain(this.dataset.id)">保存修改</button>'+
+  '<button class="danger" data-id="'+d.id+'" onclick="deleteDomain(this.dataset.id)">删除域名</button>'+
+  (d.can_undo?'<button class="ghost" style="color:#dc2626;border-color:#f0c9c9" data-id="'+d.id+'" onclick="undoDomain(this.dataset.id)">点错了，恢复上一周期（'+esc(d.prev_range)+'）</button>':'')+
+  '</div>';
+ }).join(""):'<div class="dommeta" style="padding:10px 0">还没有添加域名，在下面手动添加。</div>';
+}
+function findDomain(id){return ((DATA.domain_reminders||{}).domains||[]).filter(function(x){return x.id===id;})[0];}
+async function toggleDomainReminders(input){
+ var on=input.checked;
+ if(!on){
+  // Anti-mistap: turning OFF needs a second confirmation; cancel keeps it on.
+  input.checked=true;
+  showDomainModal("确定关闭域名到期提醒？","关闭后，域名到期前不再发 Telegram 和方糖提醒，可能错过激活时间，域名会失效。","确定关闭",true,async function(yes){
+   if(!yes)return;
+   input.disabled=true;
+   try{await domainPost({action:"toggle",enabled:false});msg("域名到期提醒已关闭");}
+   catch(e){renderDomains(DATA.domain_reminders);msg(e.message,1);}
+   input.disabled=false;
+  });
+  return;
+ }
+ input.disabled=true;
+ try{await domainPost({action:"toggle",enabled:true});msg("域名到期提醒已开启");}
+ catch(e){input.checked=false;document.getElementById("st_domain_on").textContent="关闭";msg(e.message,1);}
+ input.disabled=false;
+}
+async function saveDomainLead(){
+ try{await domainPost({action:"lead",lead_months:Number(v("domain_lead")||2)});msg("提前月数已保存");}
+ catch(e){msg(e.message,1);}
+}
+async function addDomain(){
+ try{await domainPost({action:"add",domain:v("nd_domain").trim(),start:v("nd_start"),expiry:v("nd_expiry")});
+  document.getElementById("nd_domain").value="";document.getElementById("nd_start").value="";document.getElementById("nd_expiry").value="";
+  msg("域名已添加");}
+ catch(e){msg(e.message,1);}
+}
+async function saveDomain(id){
+ try{await domainPost({action:"update",id:id,domain:v("dm_domain_"+id).trim(),start:v("dm_start_"+id),expiry:v("dm_expiry_"+id)});msg("域名已保存");}
+ catch(e){msg(e.message,1);}
+}
+function deleteDomain(id){
+ var d=findDomain(id);if(!d)return;
+ showDomainModal("删除这个域名？",esc(d.domain)+"（"+esc(d.start)+" ～ "+esc(d.expiry)+"）<br>删除后不再提醒这个域名。","确定删除",true,async function(yes){
+  if(!yes)return;
+  try{await domainPost({action:"delete",id:id});msg("域名已删除");}catch(e){msg(e.message,1);}
+ });
+}
+function activateDomain(id){
+ var d=findDomain(id);if(!d||!d.can_activate)return;
+ showDomainModal("确认今年已激活？",
+  esc(d.domain)+"<br>"+esc(d.start)+" ～ "+esc(d.expiry)+"<br>↓ 滚到下一周期 ↓<br><b>"+esc(d.next_cycle.start)+" ～ "+esc(d.next_cycle.expiry)+"</b><br>确认后本轮提醒停止。请确认你已经在域名网站激活成功。",
+  "已激活，确认",false,async function(yes){
+   if(!yes)return;
+   try{await domainPost({action:"activate",id:id});msg("已滚到下一周期，本轮提醒停止");}
+   catch(e){msg(e.message,1);}
+  });
+}
+async function undoDomain(id){
+ try{await domainPost({action:"undo",id:id});msg("已恢复上一周期，本轮提醒继续");}
+ catch(e){msg(e.message,1);}
 }
 async function saveAlerts(){try{await post("/api/settings/alerts",{enabled:c("a_enabled"),offline_minutes:Number(v("a_offline")||5),traffic_thresholds:v("a_thresholds").split(",").map(function(x){return Number(x.trim());}).filter(function(x){return x>0;}),telegram:{bot_token:v("a_tg_token").trim(),chat_id:v("a_tg_chat").trim()},serverchan_sendkey:v("a_sckey").trim(),webhook_url:v("a_webhook").trim()});msg("告警设置已保存");}catch(e){msg(e.message,1);}}
 async function testAlerts(){try{msg("正在发送测试推送…");var d=await post("/api/settings/alerts/test",{});if(d.error)throw new Error(d.error);load();msg("测试推送已发送："+(d.channels.join("、")||"没有配置任何通道"));}catch(e){msg("测试推送失败："+e.message,1);}}

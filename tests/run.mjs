@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -609,7 +609,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261220.9", "single VERSION constant is v20261220.9");
+    eq(VERSION, "v20261221.1", "single VERSION constant is v20261221.1");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1272,6 +1272,163 @@ async function main() {
     st = await req(envD, "/api/state", { headers: authD, now: feb });
     eq(st.json.servers.find((x) => x.id === "dd").online_sec, 60, "new cycle clears online accumulation");
     eq(onlineDays({ reset_day: 1, period_tz: "local" }, { _online_sec: 18 * 86400, _online_period: periodKey({ reset_day: 1, period_tz: "local" }, T0) }, T0), 18, "onlineDays helper");
+  }
+
+  // --- domain expiry reminders ---
+  {
+    // layout: card at very bottom of settings, status line atop home
+    ok(SETTINGS_HTML.indexOf('id="domain_card"') > SETTINGS_HTML.indexOf("备份导出 / 导入")
+      && SETTINGS_HTML.indexOf('id="domain_card"') < SETTINGS_HTML.indexOf("version-footer"),
+      "domain card at settings bottom before version");
+    ok(DASHBOARD_HTML.indexOf('id="domainbar"') > -1 && DASHBOARD_HTML.indexOf('id="domainbar"') < DASHBOARD_HTML.indexOf("<h1>"),
+      "home domain status line at very top");
+    ok(DASHBOARD_HTML.includes("域名到期提醒 <span") && DASHBOARD_HTML.includes("✕") && DASHBOARD_HTML.includes("#30d158") && DASHBOARD_HTML.includes("#ff453a"),
+      "home domain status check/cross wording+colors");
+    ok(SETTINGS_HTML.includes("确定关闭域名到期提醒？") && SETTINGS_HTML.includes("确认今年已激活？")
+      && SETTINGS_HTML.includes("点错了，恢复上一周期") && SETTINGS_HTML.includes("can_activate?'':'disabled '"),
+      "domain confirm popups + grey button + undo present");
+
+    const bj9 = (y, m, d) => Math.floor(Date.UTC(y, m - 1, d, 1, 0, 0) / 1000); // 09:00 Beijing
+    const envDm = makeEnv();
+    const { auth: authDm } = await setupAdmin(envDm);
+    await req(envDm, "/api/settings/alerts", { method: "POST", headers: authDm,
+      body: { enabled: true, telegram: { bot_token: "tok", chat_id: "1" }, serverchan_sendkey: "key", webhook_url: "" } });
+    // defaults + add two domains (example placeholders only)
+    let dm = await req(envDm, "/api/settings", { headers: authDm });
+    eq(dm.json.domain_reminders.enabled, true, "domain reminders default on");
+    eq(dm.json.domain_reminders.lead_months, 2, "domain lead default 2 months");
+    let add = await req(envDm, "/api/settings/domain-reminders", { method: "POST", headers: authDm,
+      body: { action: "add", domain: "example.com", start: "2026-01-15", expiry: "2027-01-15" } });
+    eq(add.status, 200, "domain add ok");
+    eq(add.json.domain_reminders.domains[0].validity, "1 年", "validity years auto 1");
+    eq(add.json.domain_reminders.domains[0].can_activate, true, "activate bright inside reminder window");
+    add = await req(envDm, "/api/settings/domain-reminders", { method: "POST", headers: authDm,
+      body: { action: "add", domain: "example.net", start: "2026-09-25", expiry: "2036-09-25" } });
+    eq(add.json.domain_reminders.domains[1].validity, "10 年", "validity years auto 10");
+    eq(add.json.domain_reminders.domains[1].can_activate, false, "activate grey before reminder window");
+    eq(add.json.domain_reminders.domains[1].next_reminder, "2036-07-25 上午（到期前 2 个月）", "next reminder date shown");
+    const dup = await req(envDm, "/api/settings/domain-reminders", { method: "POST", headers: authDm,
+      body: { action: "add", domain: "example.com", start: "2026-01-15", expiry: "2027-01-15" } });
+    eq(dup.status, 409, "duplicate domain rejected");
+    const badDate = await req(envDm, "/api/settings/domain-reminders", { method: "POST", headers: authDm,
+      body: { action: "add", domain: "example.org", start: "2027-01-15", expiry: "2026-01-15" } });
+    eq(badDate.status, 400, "expiry before start rejected");
+    const future = add.json.domain_reminders.domains[1];
+    const earlyAct = await req(envDm, "/api/settings/domain-reminders", { method: "POST", headers: authDm,
+      body: { action: "activate", id: future.id } });
+    eq(earlyAct.status, 409, "activate blocked before window (grey button server-side)");
+    // switch round-trip + home flag
+    await req(envDm, "/api/settings/domain-reminders", { method: "POST", headers: authDm, body: { action: "toggle", enabled: false } });
+    dm = await req(envDm, "/api/settings", { headers: authDm });
+    eq(dm.json.domain_reminders.enabled, false, "domain switch off persisted");
+    let stDm = await req(envDm, "/api/state", { headers: authDm });
+    eq(stDm.json.domain_reminder_enabled, false, "home flag off");
+    eq(stDm.json.servers.length, 0, "zero servers in domain test env");
+    await req(envDm, "/api/settings/domain-reminders", { method: "POST", headers: authDm, body: { action: "toggle", enabled: true } });
+    dm = await req(envDm, "/api/settings", { headers: authDm });
+    eq(dm.json.domain_reminders.enabled, true, "domain switch back on persisted");
+    // lead months manual
+    await req(envDm, "/api/settings/domain-reminders", { method: "POST", headers: authDm, body: { action: "lead", lead_months: 3 } });
+    dm = await req(envDm, "/api/settings", { headers: authDm });
+    eq(dm.json.domain_reminders.lead_months, 3, "lead months saved");
+    await req(envDm, "/api/settings/domain-reminders", { method: "POST", headers: authDm, body: { action: "lead", lead_months: 2 } });
+    // cron: zero servers + monitor paused still sends, both channels
+    await req(envDm, "/api/settings/monitor", { method: "POST", headers: authDm, body: { paused: true } });
+    const calls = [];
+    const okFetchDm = async (url) => { calls.push(String(url)); return { ok: true }; };
+    let cronDm = await runCron(envDm, bj9(2026, 12, 19), okFetchDm);
+    eq(cronDm.paused, true, "cron paused with domain reminders");
+    eq(cronDm.domain_sent.length, 2, "paused+zero servers: both channels sent day1");
+    ok(calls.some((u) => u.includes("api.telegram.org")) && calls.some((u) => u.includes("sctapi.ftqq.com")), "telegram+serverchan both called");
+    calls.length = 0;
+    cronDm = await runCron(envDm, bj9(2026, 12, 19) + 3600, okFetchDm);
+    eq(cronDm.domain_sent.length, 0, "same day no repeat");
+    cronDm = await runCron(envDm, bj9(2026, 12, 20), okFetchDm);
+    eq(cronDm.domain_sent.length, 2, "day2 both channels");
+    cronDm = await runCron(envDm, bj9(2026, 12, 21), okFetchDm);
+    eq(cronDm.domain_sent.length, 2, "day3 both channels (3 successful days)");
+    eq(cronDm.domain_sent[0].count, 3, "third successful day counted");
+    cronDm = await runCron(envDm, bj9(2026, 12, 22), okFetchDm);
+    ok(cronDm.domain_sent.length === 2 && cronDm.domain_sent.every((x) => x.stage === "m1"), "next stage m1 starts after lead round done");
+    // activate rolls cycle, other domain untouched; undo restores
+    dm = await req(envDm, "/api/settings", { headers: authDm });
+    const d1 = dm.json.domain_reminders.domains[0];
+    let act = await req(envDm, "/api/settings/domain-reminders", { method: "POST", headers: authDm, body: { action: "activate", id: d1.id }, now: bj9(2026, 12, 22) });
+    eq(act.json.domain_reminders.domains[0].start, "2027-01-15", "activate rolls start");
+    eq(act.json.domain_reminders.domains[0].expiry, "2028-01-15", "activate rolls expiry +1y");
+    eq(act.json.domain_reminders.domains[0].can_activate, false, "button grey again after activate");
+    eq(act.json.domain_reminders.domains[0].can_undo, true, "undo available after activate");
+    ok(act.json.domain_reminders.domains[0].last_activated_text.includes("2026-12-22"), "last activated time shown Beijing");
+    eq(act.json.domain_reminders.domains[1].expiry, "2036-09-25", "other domain untouched by activate");
+    let undo = await req(envDm, "/api/settings/domain-reminders", { method: "POST", headers: authDm, body: { action: "undo", id: d1.id } });
+    eq(undo.json.domain_reminders.domains[0].expiry, "2027-01-15", "undo restores previous cycle");
+    eq(undo.json.domain_reminders.domains[0].can_activate, true, "undo brightens button again");
+    // export/import carries domain data
+    const exp = await req(envDm, "/api/settings/export", { headers: authDm });
+    eq(exp.json.settings.domain_reminders.domains.length, 2, "export includes domains");
+    const envDm2 = makeEnv();
+    const { auth: authDm2 } = await setupAdmin(envDm2);
+    const imp = await req(envDm2, "/api/settings/import", { method: "POST", headers: authDm2, body: exp.json });
+    eq(imp.status, 200, "import with domains ok");
+    const dm2 = await req(envDm2, "/api/settings", { headers: authDm2 });
+    eq(dm2.json.domain_reminders.domains.length, 2, "import restores domains");
+    eq(dm2.json.domain_reminders.lead_months, 2, "import restores lead months");
+    // delete isolation
+    const delId = dm2.json.domain_reminders.domains[1].id;
+    const del = await req(envDm2, "/api/settings/domain-reminders", { method: "POST", headers: authDm2, body: { action: "delete", id: delId } });
+    eq(del.json.domain_reminders.domains.length, 1, "delete one domain");
+    eq(del.json.domain_reminders.domains[0].domain, "example.com", "delete leaves other domain");
+  }
+  {
+    // ServerChan quota full -> defer, Telegram unaffected; counting from
+    // first success, failed days do not count.
+    const bj9 = (y, m, d) => Math.floor(Date.UTC(y, m - 1, d, 1, 0, 0) / 1000);
+    const envQ = makeEnv();
+    const { auth: authQ } = await setupAdmin(envQ);
+    await req(envQ, "/api/settings/alerts", { method: "POST", headers: authQ,
+      body: { enabled: true, telegram: { bot_token: "tok", chat_id: "1" }, serverchan_sendkey: "key", webhook_url: "" } });
+    await req(envQ, "/api/settings/domain-reminders", { method: "POST", headers: authQ,
+      body: { action: "add", domain: "example.com", start: "2026-01-15", expiry: "2027-01-15" } });
+    await envQ.DB.prepare("INSERT INTO settings (k,v) VALUES ('serverchan_daily',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v")
+      .bind(JSON.stringify({ date: "2026-12-19", count: 5 })).run();
+    const callsQ = [];
+    const fetchQ = async (url) => { callsQ.push(String(url)); return { ok: true }; };
+    let c = await runCron(envQ, bj9(2026, 12, 19), fetchQ);
+    eq(c.domain_sent.length, 1, "quota full: only telegram day1");
+    eq(c.domain_sent[0].channel, "telegram", "quota full: telegram still sent");
+    ok(!callsQ.some((u) => u.includes("sctapi")), "quota full: serverchan not attempted over limit");
+    c = await runCron(envQ, bj9(2026, 12, 20), fetchQ);
+    eq(c.domain_sent.length, 2, "next day both send");
+    eq(c.domain_sent.find((x) => x.channel === "serverchan").count, 1, "serverchan counting starts at first success");
+    c = await runCron(envQ, bj9(2026, 12, 21), fetchQ);
+    eq(c.domain_sent.find((x) => x.channel === "telegram").count, 3, "telegram done in 3 days");
+    c = await runCron(envQ, bj9(2026, 12, 22), fetchQ);
+    eq(c.domain_sent.find((x) => x.channel === "serverchan").count, 3, "serverchan completes deferred 3rd day");
+    const setQ = await req(envQ, "/api/settings", { headers: authQ, now: bj9(2026, 12, 22) });
+    ok(setQ.json.serverchan_today.used >= 1, "serverchan domain send counted in daily quota");
+  }
+  {
+    // Telegram failure does not block ServerChan; simultaneous start.
+    const cfg = normalizeDomainReminders({ enabled: true, lead_months: 2, domains: [
+      { id: "d1", domain: "example.com", start: "2026-01-15", expiry: "2027-01-15", rounds: {} }] });
+    const started = [];
+    const senders = {
+      telegram: async () => { started.push("tg"); await new Promise((r) => setTimeout(r, 20)); return false; },
+      serverchan: async () => { started.push("sc"); return true; },
+    };
+    const t9 = Math.floor(Date.UTC(2026, 11, 19, 1, 0, 0) / 1000);
+    const r = await runDomainReminders(cfg, t9, senders);
+    eq(started.join(","), "tg,sc", "both channels started simultaneously");
+    eq(r.sent.length, 1, "telegram fail, serverchan still sent");
+    eq(cfg.domains[0].rounds.lead.telegram.count, 0, "failed day not counted");
+    eq(cfg.domains[0].rounds.lead.serverchan.count, 1, "serverchan success counted");
+    // lead=1 dedup: no duplicate lead/m1 stage
+    const cfg1 = normalizeDomainReminders({ enabled: true, lead_months: 1, domains: [
+      { id: "d1", domain: "example.com", start: "2026-01-15", expiry: "2027-01-15", rounds: {} }] });
+    const r1 = await runDomainReminders(cfg1, Math.floor(Date.UTC(2026, 11, 16, 1, 0, 0) / 1000),
+      { telegram: async () => true, serverchan: async () => true });
+    eq(r1.sent.length, 2, "lead=1 single stage sends once per channel");
+    ok(r1.sent.every((x) => x.stage === "lead"), "lead=1 dedup stage key");
   }
 console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
