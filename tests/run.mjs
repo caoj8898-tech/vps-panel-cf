@@ -609,7 +609,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261221.13", "single VERSION constant is v20261221.13");
+    eq(VERSION, "v20261221.14", "single VERSION constant is v20261221.14");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1519,7 +1519,7 @@ async function main() {
     eq(stG3.json.servers.find((x) => x.id === "dd2").provider, "DediRock", "clearing manual restores auto");
     ok(DASHBOARD_HTML.includes("providerPrefix") && DASHBOARD_HTML.includes("regionBadge"), "dashboard provider prefix + region badge");
     ok(DASHBOARD_HTML.includes("regionbadge") && DASHBOARD_HTML.includes("flex-direction: column") && DASHBOARD_HTML.includes("rzh") && DASHBOARD_HTML.includes("ren"), "region pill stacked zh over en");
-    ok(DASHBOARD_HTML.includes(".regionbadge { margin-left: 6px;"), "region pill shifted right with gap from name");
+    ok(DASHBOARD_HTML.includes(".regionbadge { margin-left: 14px;"), "region pill shifted right with gap from name");
     ok(DASHBOARD_HTML.includes(".head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap;") && DASHBOARD_HTML.includes("flex: none; max-width: 100%"), "long provider name wraps region pill instead of truncating");
     ok(SETTINGS_HTML.includes("f_provider_") && SETTINGS_HTML.includes("f_region_zh_") && SETTINGS_HTML.includes("provider_manual"), "settings manual provider/region fields");
     // settings server list name syncs provider+manual like home (no dup)
