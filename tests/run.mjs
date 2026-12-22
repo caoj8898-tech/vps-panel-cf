@@ -609,7 +609,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261221.10", "single VERSION constant is v20261221.10");
+    eq(VERSION, "v20261221.11", "single VERSION constant is v20261221.11");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1187,7 +1187,7 @@ async function main() {
     ok(DASHBOARD_HTML.includes("function osIcon") && DASHBOARD_HTML.includes("#e95420") && DASHBOARD_HTML.includes("#d70a53"), "os icons ubuntu/debian embedded svg");
     ok(DASHBOARD_HTML.indexOf("osIcon(s.os)") < DASHBOARD_HTML.indexOf("esc(s.os) + avHtml"), "os icon before os text (A版)");
     ok(DASHBOARD_HTML.includes("expTag + daysTag"), "expiry pill before days pill");
-    ok(DASHBOARD_HTML.includes("esc(s.name) + '</span>' + oracleBadge + archBadge"), "oracle badge + ARM/AMD after server name");
+    ok(DASHBOARD_HTML.includes("esc(s.name || (s.provider ? \"\" : s.id)) + '</span>' + oracleBadge + archBadge"), "oracle badge + ARM/AMD after server name");
     ok(DASHBOARD_HTML.includes('alt="ORACLE"') && DASHBOARD_HTML.includes("data:image/png;base64,"), "oracle badge exact cropped app-icon ring+wordmark embedded");
     ok(SETTINGS_HTML.includes("服务器类型") && SETTINGS_HTML.includes("存活 / 在线天数（手动改"), "settings type + manual days");
 
@@ -1532,6 +1532,20 @@ async function main() {
     ok(SETTINGS_HTML.includes("srvDisplayHtml(s)") && SETTINGS_HTML.includes("esc(srvDisplayName(s))"), "settings summary + pairing option use display name");
     const setG = await req(envG, "/api/settings", { headers: authG, fetchFn: fetchG });
     eq(setG.json.servers.find((x) => x.id === "dd2").provider, "DediRock", "settings API carries provider for list name");
+    // blank manual name is allowed: home/settings show provider only, no ID refill
+    eq(srvDisplayName({ id: "dd2", name: "", provider: "DediRock" }), "DediRock", "settings blank name provider only");
+    eq(srvDisplayName({ id: "dd2", name: "  ", provider: "" }), "dd2", "settings blank name+provider falls back to id");
+    await req(envG, "/api/settings/servers/dd2", { method: "PUT", headers: authG, body: { name: "" } });
+    const stBlank = await req(envG, "/api/state", { headers: authG, fetchFn: fetchG });
+    const blankSrv = stBlank.json.servers.find((x) => x.id === "dd2");
+    eq(blankSrv.name, "", "blank name saved, not refilled with id");
+    eq(blankSrv.display_name, "DediRock", "home blank name display provider only");
+    const setBlank = await req(envG, "/api/settings", { headers: authG, fetchFn: fetchG });
+    eq(setBlank.json.servers.find((x) => x.id === "dd2").name, "", "settings blank name round-trip");
+    ok(DASHBOARD_HTML.includes("s.name || (s.provider"), "dashboard blank name provider-only rendering");
+    await req(envG, "/api/settings/servers/dd2", { method: "PUT", headers: authG, body: { name: "DD" } });
+    const stNamed = await req(envG, "/api/state", { headers: authG, fetchFn: fetchG });
+    eq(stNamed.json.servers.find((x) => x.id === "dd2").display_name, "DediRock DD", "renaming back restores provider+name");
   }
 console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

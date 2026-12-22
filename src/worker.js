@@ -662,6 +662,12 @@ async function legacySlaMasks(db, nowSec) {
   }
   return out;
 }
+export function serverDisplayName(srv) {
+  const name = String(srv?.name || "").trim();
+  const provider = geoView(srv).provider;
+  if (!name) return provider || srv?.id || "";
+  return provider && !name.toLowerCase().includes(provider.toLowerCase()) ? `${provider} ${name}` : name;
+}
 export function serverView(srv, st, monthly, sla, nowSec, idx, latestSha = "") {
   const p = st?.payloadObj || {};
   const lastTs = num(st?.last_ts);
@@ -671,7 +677,7 @@ export function serverView(srv, st, monthly, sla, nowSec, idx, latestSha = "") {
   const quota = num(srv.quota_gb) * 1000 ** 3;
   const daysLeft = Math.max(0, Math.floor((nextResetTs(srv, nowSec) - nowSec) / 86400));
   return {
-    id: srv.id, name: srv.name || srv.id, color: SERVER_COLORS[idx % SERVER_COLORS.length],
+    id: srv.id, name: String(srv.name || "").trim(), display_name: serverDisplayName(srv), color: SERVER_COLORS[idx % SERVER_COLORS.length],
     flag: srv.flag || "", country: srv.country || "", tags: srv.tags || [],
     ...geoView(srv),
     online: !!(lastTs && nowSec - lastTs <= 150), last_ts: lastTs,
@@ -835,7 +841,7 @@ async function historyApi(db, servers, serverId, rangeKey, nowSec, quota) {
     }
     const loss = statsFrom(buckets, "loss");
     return {
-      id: serverId, name: srv.name || serverId, color: SERVER_COLORS[idx % SERVER_COLORS.length],
+      id: serverId, name: serverDisplayName(srv), color: SERVER_COLORS[idx % SERVER_COLORS.length],
       os: srv.os || "", arch: srv.arch || "", virt: srv.virt || "",
       range: rangeKey, bucket, from: fromTs, to: nowSec, quota,
       series: {
@@ -874,7 +880,7 @@ async function compareApi(db, servers, metric, rangeKey, nowSec, quota) {
       const buckets = byServer[srv.id] || [];
       const stats = statsFrom(buckets, "m");
       return {
-        id: srv.id, name: srv.name || srv.id, color: SERVER_COLORS[i % SERVER_COLORS.length],
+        id: srv.id, name: serverDisplayName(srv), color: SERVER_COLORS[i % SERVER_COLORS.length],
         series: seriesFrom(buckets, "m"),
         evening_avg: stats.evening, day_avg: stats.day, peak: stats.peak,
       };
@@ -1005,7 +1011,7 @@ export async function handleReport(db, settings, srv, payload, nowSec, fetchFn =
   if (ip && ip !== (srv.last_ip || "")) {
     const oldIp = srv.last_ip || "";
     srv.last_ip = ip; srvChanged = true;
-    if (oldIp) ipMsg = `🌐 IP 变更：${srv.name || srv.id} 的出口 IP 从 ${oldIp} 变成了 ${ip}`;
+    if (oldIp) ipMsg = `🌐 IP 变更：${serverDisplayName(srv)} 的出口 IP 从 ${oldIp} 变成了 ${ip}`;
   }
   if (srvChanged) await saveServer(db, srv);
   await syncIpGeo(db, [srv], nowSec, fetchFn);
@@ -1141,7 +1147,7 @@ async function handlePair(req, db, settings, nowSec, fetchFn = fetch) {
 // ---------- settings CRUD ----------
 function normalizeServerInput(body, existing = {}) {
   const srv = { ...existing };
-  if (body.name !== undefined) srv.name = String(body.name).trim() || srv.id;
+  if (body.name !== undefined) srv.name = String(body.name ?? "").trim();
   if (body.country !== undefined) {
     const cc = String(body.country || "").trim().toLowerCase();
     srv.country = /^[a-z]{2}$/.test(cc) ? cc : "";
@@ -1217,7 +1223,7 @@ async function createServer(db, body) {
     return { error: `服务器 ID「${id}」已经存在，不能重复建档（原档案和 Token 不受影响）`, status: 409 };
   }
   let srv = {
-    id, name: String(body.name || id).trim() || id, token: String(body.token || "") || randToken(),
+    id, name: String(body.name ?? "").trim(), token: String(body.token || "") || randToken(),
     flag: "", country: "", tags: [], quota_gb: 0, reset_day: 1, net_mode: "tx",
     expire_date: "", last_ip: "",
     period_tz: isOracleServer({ id, name: body.name }) ? "utc" : "local",
@@ -1341,7 +1347,7 @@ export async function importData(db, data, nowSec) {
       if (seen.has(id)) return bad(`导入内容里服务器 ID「${id}」重复，已取消导入（原数据未动）`);
       seen.add(id);
       let srv = {
-        id, name: String(raw.name || id), token: String(raw.token || "") || randToken(),
+        id, name: String(raw.name ?? ""), token: String(raw.token || "") || randToken(),
         flag: "", country: "", tags: [], quota_gb: 0, reset_day: 1, net_mode: "tx",
         expire_date: "", last_ip: String(raw.last_ip || "").slice(0, 64),
         period_tz: "local", show_alive: false, created_manual: "",
@@ -1599,7 +1605,7 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
       ? alerts.traffic_thresholds : [80, 90, 100];
     const offlineSec = num(alerts.offline_minutes, 5) * 60;
     for (const srv of servers) {
-      const name = srv.name || srv.id;
+      const name = serverDisplayName(srv);
       const quota = num(srv.quota_gb) * 1000 ** 3;
       if (quota > 0) {
         const pkey = periodKey(srv, nowSec);
@@ -1889,7 +1895,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     srv.throttle_cleared_until = nextResetTs(srv, nowSec);
     await saveServer(db, srv);
     const nr = beijingDateStr(srv.throttle_cleared_until).slice(5);
-    await addEvent(db, srv.id, "throttle", `🔓 手动解除了 ${srv.name || srv.id} 的限速/断流（到 ${nr} 号重置前不再执行）`, nowSec);
+    await addEvent(db, srv.id, "throttle", `🔓 手动解除了 ${serverDisplayName(srv)} 的限速/断流（到 ${nr} 号重置前不再执行）`, nowSec);
     return json({ status: "ok" });
   }
   if (path === "/api/pairing/approve" && method === "POST") {
