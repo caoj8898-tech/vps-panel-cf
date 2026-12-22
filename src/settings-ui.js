@@ -193,6 +193,7 @@ function msg(t,err){var m=document.getElementById("msg");m.textContent=t;m.class
 function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}
 function srvDisplayName(s){var n=String((s&&s.name)||"").trim(),pr=String((s&&s.provider)||"").trim();if(!n)return pr||String((s&&s.id)||"");return pr&&n.toLowerCase().indexOf(pr.toLowerCase())<0?pr+" "+n:n;}
 function srvDisplayHtml(s){var n=String((s&&s.name)||"").trim(),pr=String((s&&s.provider)||"").trim();if(!n)return pr?'<span style="color:'+(pr==="Oracle"?"#c74634":"inherit")+'">'+esc(pr)+"</span>":esc((s&&s.id)||"");return pr&&n.toLowerCase().indexOf(pr.toLowerCase())<0?'<span style="color:'+(pr==="Oracle"?"#c74634":"inherit")+'">'+esc(pr)+"</span> "+esc(n):esc(n);}
+function srvIdSuffix(s){return String((s&&s.name)||"").trim()?"（"+esc((s&&s.id)||"")+"）":"";}
 async function api(path,opt){var r=await fetch(path,opt||{});var d=await r.json().catch(function(){return{};});if(!r.ok)throw new Error(d.error||("请求失败 "+r.status));return d;}
 function post(path,body){return api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});}
 function sw(id,on,extra){return '<span class="swstate" id="st_'+id+'">'+(on?"开启":"关闭")+'</span><label class="switch"><input type="checkbox" id="'+id+'"'+(on?" checked":"")+' onchange="document.getElementById(\\'st_'+id+'\\').textContent=this.checked?\\'开启\\':\\'关闭\\';'+(extra||"")+'"><span class="track"></span><span class="knob"></span></label>';}
@@ -217,7 +218,7 @@ function pairTime(ts){if(!ts)return "";var d=new Date((Number(ts)+8*3600)*1000),
 function renderPairing(){
  var box=document.getElementById("pairing"),list=DATA.pairing||[];
  if(!list.length){box.innerHTML="<small>暂无等待绑定的 Agent</small>";return;}
- var opts=(DATA.servers||[]).map(function(s){return '<option value="'+esc(s.id)+'"'+(s.id===lastCreatedId?" selected":"")+'>'+esc(srvDisplayName(s))+"（"+esc(s.id)+"）</option>";}).join("");
+ var opts=(DATA.servers||[]).map(function(s){return '<option value="'+esc(s.id)+'"'+(s.id===lastCreatedId?" selected":"")+'>'+esc(srvDisplayName(s))+srvIdSuffix(s)+"</option>";}).join("");
  box.innerHTML=list.map(function(p,i){
   return '<div class="row"><span>'+esc(p.hostname)+"（"+esc(p.ip)+"）<br><small>"+esc(pairTime(p.first_ts))+"</small></span>"+
   '<span><select id="pair_sel_'+i+'" style="width:auto">'+opts+'</select> '+
@@ -249,7 +250,7 @@ async function approvePair(i){try{await post("/api/pairing/approve",{agent_id:DA
 async function rejectPair(i){try{await post("/api/pairing/reject",{agent_id:DATA.pairing[i].agent_id});msg("已拒绝");load();}catch(e){msg(e.message,1);}}
 function srvForm(s){
  var th=s.throttle||{},co=s.cutoff||{};
- return '<details class="srv"><summary>'+srvDisplayHtml(s)+"（"+esc(s.id)+"）</summary>"+
+ return '<details class="srv"><summary>'+srvDisplayHtml(s)+srvIdSuffix(s)+"</summary>"+
  '<div class="grid">'+
  '<div><label>名称（可留空，只显示服务商）</label><input id="f_name_'+s.id+'" value="'+esc(s.name)+'"></div>'+
  '<div><label>国家代码</label><input id="f_country_'+s.id+'" maxlength="2" value="'+esc(s.country||"")+'"></div>'+

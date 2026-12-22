@@ -609,7 +609,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261221.11", "single VERSION constant is v20261221.11");
+    eq(VERSION, "v20261221.12", "single VERSION constant is v20261221.12");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1535,6 +1535,13 @@ async function main() {
     // blank manual name is allowed: home/settings show provider only, no ID refill
     eq(srvDisplayName({ id: "dd2", name: "", provider: "DediRock" }), "DediRock", "settings blank name provider only");
     eq(srvDisplayName({ id: "dd2", name: "  ", provider: "" }), "dd2", "settings blank name+provider falls back to id");
+    const sufFn = SETTINGS_HTML.match(/function srvIdSuffix\(s\)\{[^}]+\}/);
+    ok(!!sufFn, "settings srvIdSuffix helper present");
+    const esc = (x) => String(x == null ? "" : x); const srvIdSuffix = eval("(" + sufFn[0].replace("function srvIdSuffix", "function") + ")");
+    eq(srvIdSuffix({ id: "DD", name: "" }), "", "settings title blank name hides id suffix");
+    eq(srvIdSuffix({ id: "DD", name: "  " }), "", "settings title whitespace name hides id suffix");
+    eq(srvIdSuffix({ id: "DD", name: "DD" }), "（DD）", "settings title named keeps id suffix");
+    ok(SETTINGS_HTML.includes("srvDisplayHtml(s)+srvIdSuffix(s)"), "settings summary uses conditional id suffix");
     await req(envG, "/api/settings/servers/dd2", { method: "PUT", headers: authG, body: { name: "" } });
     const stBlank = await req(envG, "/api/state", { headers: authG, fetchFn: fetchG });
     const blankSrv = stBlank.json.servers.find((x) => x.id === "dd2");
