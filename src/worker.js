@@ -798,10 +798,13 @@ const LOSS_EXPR = `(CASE WHEN loss1 IS NULL AND loss2 IS NULL AND loss3 IS NULL 
   ELSE (COALESCE(loss1,0)+COALESCE(loss2,0)+COALESCE(loss3,0)) /
        ((loss1 IS NOT NULL)+(loss2 IS NOT NULL)+(loss3 IS NOT NULL)) END)`;
 const EVENING = `CAST((ts + 28800) / 3600 AS INTEGER) % 24 >= 20 AND CAST((ts + 28800) / 3600 AS INTEGER) % 24 < 23`;
+const DAYTIME = `CAST((ts + 28800) / 3600 AS INTEGER) % 24 >= 8 AND CAST((ts + 28800) / 3600 AS INTEGER) % 24 < 18`;
 function aggSel(expr, alias) {
   return `SUM(${expr}) AS ${alias}_sum, COUNT(${expr}) AS ${alias}_cnt, MAX(${expr}) AS ${alias}_max,
     SUM(CASE WHEN ${EVENING} THEN ${expr} END) AS ${alias}_esum,
-    COUNT(CASE WHEN ${EVENING} THEN ${expr} END) AS ${alias}_ecnt`;
+    COUNT(CASE WHEN ${EVENING} THEN ${expr} END) AS ${alias}_ecnt,
+    SUM(CASE WHEN ${DAYTIME} THEN ${expr} END) AS ${alias}_dsum,
+    COUNT(CASE WHEN ${DAYTIME} THEN ${expr} END) AS ${alias}_dcnt`;
 }
 function avgOf(sum, cnt) { return cnt ? round2(sum / cnt) : null; }
 function seriesFrom(buckets, alias) {
@@ -809,14 +812,15 @@ function seriesFrom(buckets, alias) {
     .map((b) => [b.b, avgOf(b[`${alias}_sum`], b[`${alias}_cnt`]), round2(b[`${alias}_max`])]);
 }
 function statsFrom(buckets, alias) {
-  let sum = 0, cnt = 0, esum = 0, ecnt = 0, peak = null;
+  let sum = 0, cnt = 0, esum = 0, ecnt = 0, dsum = 0, dcnt = 0, peak = null;
   for (const b of buckets) {
     sum += num(b[`${alias}_sum`]); cnt += num(b[`${alias}_cnt`]);
     esum += num(b[`${alias}_esum`]); ecnt += num(b[`${alias}_ecnt`]);
+    dsum += num(b[`${alias}_dsum`]); dcnt += num(b[`${alias}_dcnt`]);
     if (b[`${alias}_max`] !== null && b[`${alias}_max`] !== undefined &&
         (peak === null || b[`${alias}_max`] > peak)) peak = b[`${alias}_max`];
   }
-  return { evening: avgOf(esum, ecnt), day: avgOf(sum, cnt), peak: round2(peak) };
+  return { evening: avgOf(esum, ecnt), daytime: avgOf(dsum, dcnt), day: avgOf(sum, cnt), peak: round2(peak) };
 }
 async function historyApi(db, servers, serverId, rangeKey, nowSec, quota) {
   if (!HIST_RANGES[rangeKey]) rangeKey = "24h";
@@ -882,12 +886,14 @@ async function compareApi(db, servers, metric, rangeKey, nowSec, quota) {
       return {
         id: srv.id, name: serverDisplayName(srv), color: SERVER_COLORS[i % SERVER_COLORS.length],
         series: seriesFrom(buckets, "m"),
-        evening_avg: stats.evening, day_avg: stats.day, peak: stats.peak,
+        evening_avg: stats.evening, daytime_avg: stats.daytime, day_avg: stats.day, peak: stats.peak,
       };
     });
     const ranking = [...out].sort((a, b) =>
       (a.evening_avg === null) - (b.evening_avg === null) || (a.evening_avg ?? 0) - (b.evening_avg ?? 0)).map((s) => s.id);
-    return { metric, range: rangeKey, bucket, from: fromTs, to: nowSec, servers: out, ranking, quota };
+    const daytimeRanking = [...out].sort((a, b) =>
+      (a.daytime_avg === null) - (b.daytime_avg === null) || (a.daytime_avg ?? 0) - (b.daytime_avg ?? 0)).map((s) => s.id);
+    return { metric, range: rangeKey, bucket, from: fromTs, to: nowSec, servers: out, ranking, daytime_ranking: daytimeRanking, quota };
   });
 }
 

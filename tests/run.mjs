@@ -247,6 +247,9 @@ async function main() {
     eq(cmp.json.ranking[0], "oracle", "compare ranking by Beijing evening peak (oracle 200 < dd 300)");
     const oracleCmp = cmp.json.servers.find((s) => s.id === "oracle");
     eq(oracleCmp.evening_avg, 200, "compare evening_avg");
+    ok(oracleCmp.daytime_avg !== null && cmp.json.servers.find((x) => x.id === "dd").daytime_avg < oracleCmp.daytime_avg, "compare daytime_avg 08-18 Beijing");
+    eq(cmp.json.daytime_ranking[0], "dd", "compare daytime ranking separate (dd 90 < oracle 100)");
+    ok(DASHBOARD_HTML.includes("排名（晚高峰 20:00–23:00 平均") && DASHBOARD_HTML.includes("排名（白天 08:00–18:00 平均") && DASHBOARD_HTML.includes("白天最稳"), "compare two ranking cards with time ranges in titles");
     eq(oracleCmp.color, "#3a7cc0", "compare fixed color by order");
     const cmpLoss = await req(env, "/api/compare?metric=loss&range=24h", { headers: AUTH, now: dayStart + 24 * 3600 });
     ok(cmpLoss.json.servers[0].series.length > 0, "compare loss series");
@@ -609,7 +612,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261221.15", "single VERSION constant is v20261221.15");
+    eq(VERSION, "v20261223.1", "single VERSION constant is v20261223.1");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
