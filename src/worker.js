@@ -854,6 +854,10 @@ async function historyApi(db, servers, serverId, rangeKey, nowSec, quota) {
         ping1: seriesFrom(buckets, "ping1"), ping2: seriesFrom(buckets, "ping2"), ping3: seriesFrom(buckets, "ping3"),
         loss: seriesFrom(buckets, "loss"),
       },
+      resources: {
+        cpu: statsFrom(buckets, "cpu_pct"), mem: statsFrom(buckets, "mem_pct"),
+        disk: statsFrom(buckets, "disk_pct"),
+      },
       stats: {
         online_pct: round2(onlinePct),
         cpu_avg: statsFrom(buckets, "cpu_pct").day, cpu_peak: statsFrom(buckets, "cpu_pct").peak,
@@ -875,7 +879,8 @@ async function compareApi(db, servers, metric, rangeKey, nowSec, quota) {
     const fromTs = nowSec - span;
     const expr = metric === "loss" ? LOSS_EXPR : COMPARE_METRICS[metric];
     const rows = servers.length ? ((await db.prepare(
-      `SELECT server_id, CAST(ts / ? AS INTEGER) * ? AS b, ${aggSel(expr, "m")}
+      `SELECT server_id, CAST(ts / ? AS INTEGER) * ? AS b, ${aggSel(expr, "m")},
+              ${aggSel("cpu_pct", "rcpu")}, ${aggSel("mem_pct", "rmem")}, ${aggSel("disk_pct", "rdisk")}
        FROM history WHERE ts >= ? GROUP BY server_id, b ORDER BY server_id, b`)
       .bind(bucket, bucket, fromTs).all()).results || []) : [];
     const byServer = {};
@@ -887,6 +892,10 @@ async function compareApi(db, servers, metric, rangeKey, nowSec, quota) {
         id: srv.id, name: serverDisplayName(srv), color: SERVER_COLORS[i % SERVER_COLORS.length],
         series: seriesFrom(buckets, "m"),
         evening_avg: stats.evening, daytime_avg: stats.daytime, day_avg: stats.day, peak: stats.peak,
+        resources: {
+          cpu: statsFrom(buckets, "rcpu"), mem: statsFrom(buckets, "rmem"),
+          disk: statsFrom(buckets, "rdisk"),
+        },
       };
     });
     const ranking = [...out].sort((a, b) =>

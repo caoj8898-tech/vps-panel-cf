@@ -249,6 +249,13 @@ async function main() {
     eq(oracleCmp.evening_avg, 200, "compare evening_avg");
     ok(oracleCmp.daytime_avg !== null && cmp.json.servers.find((x) => x.id === "dd").daytime_avg < oracleCmp.daytime_avg, "compare daytime_avg 08-18 Beijing");
     eq(cmp.json.daytime_ranking[0], "dd", "compare daytime ranking separate (dd 90 < oracle 100)");
+    ok(hist.json.resources.cpu.daytime !== null && hist.json.resources.cpu.evening > hist.json.resources.cpu.daytime, "detail resource cpu daytime/evening avgs");
+    eq(hist.json.resources.mem.day, 50, "detail resource mem day avg");
+    eq(hist.json.resources.disk.peak, 20, "detail resource disk peak");
+    eq(oracleCmp.resources.disk.day, 20, "compare resource disk day avg");
+    eq(cmp.json.servers.find((x) => x.id === "dd").resources.mem.daytime, 60, "compare resource mem daytime");
+    eq(cmp.json.servers.map((x) => x.id).join(","), "oracle,dd", "compare resource order follows config, not sorted by usage");
+    ok(DASHBOARD_HTML.includes("资源占用对比") && DASHBOARD_HTML.includes("只看占比，不排名") && DASHBOARD_HTML.includes("resourceDetailCard(d)") && DASHBOARD_HTML.includes("resourceCompareCard(d.servers)"), "resource compare card in detail and compare, no ranking");
     ok(DASHBOARD_HTML.includes("排名（晚高峰 20:00–23:00 平均") && DASHBOARD_HTML.includes("排名（白天 08:00–18:00 平均") && DASHBOARD_HTML.includes("白天最稳"), "compare two ranking cards with time ranges in titles");
     eq(oracleCmp.color, "#3a7cc0", "compare fixed color by order");
     const cmpLoss = await req(env, "/api/compare?metric=loss&range=24h", { headers: AUTH, now: dayStart + 24 * 3600 });
@@ -612,7 +619,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261223.1", "single VERSION constant is v20261223.1");
+    eq(VERSION, "v20261223.2", "single VERSION constant is v20261223.2");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
