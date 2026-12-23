@@ -807,6 +807,28 @@ function aggSel(expr, alias) {
     COUNT(CASE WHEN ${DAYTIME} THEN ${expr} END) AS ${alias}_dcnt`;
 }
 function avgOf(sum, cnt) { return cnt ? round2(sum / cnt) : null; }
+// Latest reported mem/disk used+total, read fresh (not from the history
+// cache) so the resource card's "current" numbers match the home card.
+async function currentRes(db, ids) {
+  const out = {};
+  if (!ids.length) return out;
+  const rows = ((await db.prepare("SELECT server_id, payload FROM state").all()).results || []);
+  for (const r of rows) {
+    if (!ids.includes(r.server_id)) continue;
+    let po = {}; try { po = JSON.parse(r.payload || "{}"); } catch { }
+    out[r.server_id] = {
+      mem: { used: num(po.mem_used), total: num(po.mem_total) },
+      disk: { used: num(po.disk_used), total: num(po.disk_total) },
+    };
+  }
+  return out;
+}
+function withCurrent(resources, cur) {
+  if (!cur) return resources;
+  return { ...resources,
+    mem: { ...resources.mem, used: cur.mem.used, total: cur.mem.total },
+    disk: { ...resources.disk, used: cur.disk.used, total: cur.disk.total } };
+}
 function seriesFrom(buckets, alias) {
   return buckets.filter((b) => b[`${alias}_cnt`] > 0)
     .map((b) => [b.b, avgOf(b[`${alias}_sum`], b[`${alias}_cnt`]), round2(b[`${alias}_max`])]);
@@ -829,7 +851,7 @@ async function historyApi(db, servers, serverId, rangeKey, nowSec, quota) {
   if (idx < 0) return null;
   const srv = servers[idx];
   const ttl = (quota?.detail_refresh_sec || 60) * (rangeKey === "30d" ? 60 : rangeKey === "7d" ? 10 : 1);
-  return cachedHist(`h|${serverId}|${rangeKey}`, ttl, nowSec, async () => {
+  const data = await cachedHist(`h|${serverId}|${rangeKey}`, ttl, nowSec, async () => {
     const fromTs = nowSec - span;
     const sel = [...HIST_COLS.map((c) => aggSel(c, c)), aggSel(LOSS_EXPR, "loss")].join(", ");
     const buckets = ((await db.prepare(
@@ -867,6 +889,8 @@ async function historyApi(db, servers, serverId, rangeKey, nowSec, quota) {
       },
     };
   });
+  const cur = await currentRes(db, [serverId]);
+  return { ...data, resources: withCurrent(data.resources, cur[serverId]) };
 }
 const COMPARE_METRICS = { ping1: "ping1", ping2: "ping2", ping3: "ping3", cpu: "cpu_pct", tx_speed: "tx_speed", rx_speed: "rx_speed" };
 async function compareApi(db, servers, metric, rangeKey, nowSec, quota) {
@@ -875,7 +899,7 @@ async function compareApi(db, servers, metric, rangeKey, nowSec, quota) {
   const [span, bucket] = HIST_RANGES[rangeKey];
   const ttl = (quota?.detail_refresh_sec || 60) * (rangeKey === "30d" ? 60 : rangeKey === "7d" ? 10 : 1);
   const idsKey = servers.map((s) => s.id).join(",");
-  return cachedHist(`c|${metric}|${rangeKey}|${idsKey}`, ttl, nowSec, async () => {
+  const data = await cachedHist(`c|${metric}|${rangeKey}|${idsKey}`, ttl, nowSec, async () => {
     const fromTs = nowSec - span;
     const expr = metric === "loss" ? LOSS_EXPR : COMPARE_METRICS[metric];
     const rows = servers.length ? ((await db.prepare(
@@ -904,6 +928,8 @@ async function compareApi(db, servers, metric, rangeKey, nowSec, quota) {
       (a.daytime_avg === null) - (b.daytime_avg === null) || (a.daytime_avg ?? 0) - (b.daytime_avg ?? 0)).map((s) => s.id);
     return { metric, range: rangeKey, bucket, from: fromTs, to: nowSec, servers: out, ranking, daytime_ranking: daytimeRanking, quota };
   });
+  const cur = await currentRes(db, servers.map((s) => s.id));
+  return { ...data, servers: data.servers.map((s) => ({ ...s, resources: withCurrent(s.resources, cur[s.id]) })) };
 }
 
 // ---------- agent report ingestion ----------
