@@ -260,6 +260,7 @@ async function main() {
     eq(cmp.json.servers.find((x) => x.id === "dd").resources.mem.daytime, 60, "compare resource mem daytime");
     eq(cmp.json.servers.map((x) => x.id).join(","), "oracle,dd", "compare resource order follows config, not sorted by usage");
     ok(DASHBOARD_HTML.includes("resCur") && DASHBOARD_HTML.includes("当前 ") && DASHBOARD_HTML.includes(">= 85") && DASHBOARD_HTML.includes(">= 70") && DASHBOARD_HTML.includes("#c93a2a") && DASHBOARD_HTML.includes("#d98a1f"), "resource used/total + 70 yellow 85 red bars");
+    ok(DASHBOARD_HTML.includes(".resgroup { margin: 10px 0 0;") && DASHBOARD_HTML.includes("border: 1.5px solid #c9d8e6") && DASHBOARD_HTML.includes(".resgroup > .reshead") && DASHBOARD_HTML.includes(".ressrv {") && DASHBOARD_HTML.includes("border-bottom: 1px dashed #c9d8e6"), "resource groups strong separators, servers dashed");
     ok(DASHBOARD_HTML.includes("资源占用对比") && DASHBOARD_HTML.includes("只看占比，不排名") && DASHBOARD_HTML.includes("resourceDetailCard(d)") && DASHBOARD_HTML.includes("resourceCompareCard(d.servers)"), "resource compare card in detail and compare, no ranking");
     ok(DASHBOARD_HTML.includes("排名（晚高峰 20:00–23:00 平均") && DASHBOARD_HTML.includes("排名（白天 08:00–18:00 平均") && DASHBOARD_HTML.includes("白天最稳"), "compare two ranking cards with time ranges in titles");
     eq(oracleCmp.color, "#3a7cc0", "compare fixed color by order");
@@ -624,7 +625,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261223.3", "single VERSION constant is v20261223.3");
+    eq(VERSION, "v20261223.4", "single VERSION constant is v20261223.4");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
