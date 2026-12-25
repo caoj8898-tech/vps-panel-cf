@@ -261,9 +261,28 @@ async function main() {
     eq(cmp.json.servers.map((x) => x.id).join(","), "oracle,dd", "compare resource order follows config, not sorted by usage");
     ok(DASHBOARD_HTML.includes("resCur") && DASHBOARD_HTML.includes("当前 ") && DASHBOARD_HTML.includes(">= 85") && DASHBOARD_HTML.includes(">= 70") && DASHBOARD_HTML.includes("#c93a2a") && DASHBOARD_HTML.includes("#d98a1f"), "resource used/total + 70 yellow 85 red bars");
     ok(DASHBOARD_HTML.includes(".resgroup { margin: 10px 0 0;") && DASHBOARD_HTML.includes("border: 1.5px solid #c9d8e6") && DASHBOARD_HTML.includes(".resgroup > .reshead") && DASHBOARD_HTML.includes(".ressrv {") && DASHBOARD_HTML.includes("border-bottom: 1px dashed #c9d8e6"), "resource groups strong separators, servers dashed");
-    ok(DASHBOARD_HTML.includes("资源占用对比") && !DASHBOARD_HTML.includes("只看占比，不排名") && DASHBOARD_HTML.includes("resourceDetailCard(d)") && DASHBOARD_HTML.includes("resourceCompareCard(d.servers)"), "resource compare card in detail and compare, no ranking");
+    ok(DASHBOARD_HTML.includes("资源占用对比") && !DASHBOARD_HTML.includes("只看占比，不排名") && DASHBOARD_HTML.includes("resourceDetailCard(d)") && DASHBOARD_HTML.includes("resourceCompareCard(selServers)"), "resource compare card in detail and compare, no ranking");
     ok(DASHBOARD_HTML.includes("排名（晚高峰 20:00–23:00 平均") && DASHBOARD_HTML.includes("排名（白天 08:00–18:00 平均") && DASHBOARD_HTML.includes("白天最稳"), "compare two ranking cards with time ranges in titles");
     eq(oracleCmp.color, "#3a7cc0", "compare fixed color by order");
+    ok("region_zh" in oracleCmp && "region_en" in oracleCmp, "compare servers carry region for selection sheet");
+    ok(DASHBOARD_HTML.includes('class="cmpselbtn"') && DASHBOARD_HTML.includes("已选 ") && DASHBOARD_HTML.includes('id="cmpSheetWrap"') && DASHBOARD_HTML.includes("sheethandle") && DASHBOARD_HTML.includes("搜索服务器或地区") && DASHBOARD_HTML.includes("全选") && DASHBOARD_HTML.includes("清空") && DASHBOARD_HTML.includes("sheetcheck"), "compare selection bottom sheet (Apple style) present");
+    ok(DASHBOARD_HTML.includes("cmp_excluded_servers") && DASHBOARD_HTML.includes("至少选 1 台") && DASHBOARD_HTML.includes("done.disabled = n < 1"), "compare selection remembered, at least one");
+    {
+      // Execute the selection logic: default (nothing stored) = all selected;
+      // excluded list hides only those; excluding everything falls back to 1.
+      const mSel = DASHBOARD_HTML.match(/var cmpExcluded = \[\];[\s\S]*?function cmpRegionText/);
+      ok(!!mSel, "compare selection logic found");
+      if (mSel) {
+        const mk = (stored) => new Function("localStorage", mSel[0].replace(/function cmpRegionText$/, "") +
+          "return { get: function () { return cmpExcluded; }, set: function (v) { cmpExcluded = v; }, sel: cmpSelectedServers };")(
+          { getItem: () => stored, setItem: () => {} });
+        const fake = { servers: [{ id: "a" }, { id: "b" }, { id: "c" }] };
+        eq(mk(null).sel(fake).length, 3, "compare selection default all selected");
+        eq(mk('["b"]').sel(fake).map((x) => x.id).join(","), "a,c", "compare selection remembered exclusions, new servers included");
+        const all = mk('["a","b","c"]');
+        eq(all.sel(fake).length, 1, "compare selection never empty");
+      }
+    }
     const cmpLoss = await req(env, "/api/compare?metric=loss&range=24h", { headers: AUTH, now: dayStart + 24 * 3600 });
     ok(cmpLoss.json.servers[0].series.length > 0, "compare loss series");
     const cmpCpu = await req(env, "/api/compare?metric=cpu&range=24h", { headers: AUTH, now: dayStart + 24 * 3600 });
@@ -625,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261223.5", "single VERSION constant is v20261223.5");
+    eq(VERSION, "v20261225.1", "single VERSION constant is v20261225.1");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();

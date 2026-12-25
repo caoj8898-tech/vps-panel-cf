@@ -912,8 +912,10 @@ async function compareApi(db, servers, metric, rangeKey, nowSec, quota) {
     const out = servers.map((srv, i) => {
       const buckets = byServer[srv.id] || [];
       const stats = statsFrom(buckets, "m");
+      const geo = geoView(srv);
       return {
         id: srv.id, name: serverDisplayName(srv), color: SERVER_COLORS[i % SERVER_COLORS.length],
+        region_zh: geo.region_zh, region_en: geo.region_en,
         series: seriesFrom(buckets, "m"),
         evening_avg: stats.evening, daytime_avg: stats.daytime, day_avg: stats.day, peak: stats.peak,
         resources: {
