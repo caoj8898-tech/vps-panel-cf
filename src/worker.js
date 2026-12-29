@@ -102,6 +102,52 @@ export function groupLabelsOf(settings) {
   }
   return out;
 }
+// Custom home groups + per-group manual order (按种类 view). Stored as one
+// settings JSON: {custom:[{id,name,members:[serverId]}],orders:{groupKey:[serverId]}}.
+// A server belongs to at most one custom group (first wins); members not in a
+// custom group fall back to their auto kind (oracle/aws/vps). Orders are
+// per-group and independent of the global manual order; servers missing from
+// an order list keep manual order after the listed ones (new servers last).
+export function normalizeHomeGroups(raw, validIds = null) {
+  let obj = raw;
+  if (typeof obj === "string") { try { obj = JSON.parse(obj || "{}"); } catch { obj = {}; } }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) obj = {};
+  const idOk = (v) => /^[A-Za-z0-9_-]{1,48}$/.test(String(v || ""));
+  const cleanIds = (arr) => {
+    const out = [], seen = new Set();
+    for (const v of Array.isArray(arr) ? arr : []) {
+      const id = String(v || "");
+      if (!idOk(id) || seen.has(id)) continue;
+      if (validIds && !validIds.has(id)) continue;
+      seen.add(id); out.push(id);
+      if (out.length >= 200) break;
+    }
+    return out;
+  };
+  const custom = [], usedMembers = new Set(), usedGroupIds = new Set();
+  for (const g of Array.isArray(obj.custom) ? obj.custom : []) {
+    if (!g || typeof g !== "object" || Array.isArray(g)) continue;
+    const gid = String(g.id || "");
+    if (!idOk(gid) || ["oracle", "aws", "vps"].includes(gid) || usedGroupIds.has(gid)) continue;
+    const name = String(g.name ?? "").replace(/\s+/g, " ").trim().slice(0, 32);
+    if (!name) continue;
+    usedGroupIds.add(gid);
+    const members = cleanIds(g.members).filter((id) => !usedMembers.has(id));
+    members.forEach((id) => usedMembers.add(id));
+    custom.push({ id: gid, name, members });
+    if (custom.length >= 20) break;
+  }
+  const orders = {};
+  const rawOrders = obj.orders && typeof obj.orders === "object" && !Array.isArray(obj.orders) ? obj.orders : {};
+  for (const k of Object.keys(rawOrders)) {
+    if (!idOk(k)) continue;
+    if (!["oracle", "aws", "vps"].includes(k) && !usedGroupIds.has(k)) continue;
+    const list = cleanIds(rawOrders[k]);
+    if (list.length) orders[k] = list;
+  }
+  return { custom, orders };
+}
+export function homeGroupsOf(settings) { return normalizeHomeGroups(settings?.home_groups || "{}"); }
 export function cleanSysinfo(v) {
   const s = String(v || "").trim().slice(0, 32);
   if (s === "独立服务器") return s;
@@ -834,7 +880,7 @@ async function statePayload(db, settings, nowSec, fetchFn = fetch) {
   if (monitor.paused) for (const v of views) { v.online = false; v.paused = true; }
   const events = ((await db.prepare("SELECT ts, server_id, kind, text FROM events ORDER BY ts DESC, id DESC LIMIT 30").all()).results || []);
   const pairing = monitor.paused ? [] : ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts LIMIT 50").all()).results || []);
-  return { servers: views, events, pairing, quota, monitor, domain_reminder_enabled: domainRemindersOf(settings).enabled, group_labels: groupLabelsOf(settings) };
+  return { servers: views, events, pairing, quota, monitor, domain_reminder_enabled: domainRemindersOf(settings).enabled, group_labels: groupLabelsOf(settings), home_groups: homeGroupsOf(settings) };
 }
 
 // ---------- history / compare ----------
@@ -1386,7 +1432,7 @@ async function exportData(db, settings, opts, nowSec) {
     settings: {
       dashboard_user: settings.dashboard_user || "admin",
       dashboard_password: settings.dashboard_password || "",
-      site_title: siteTitle(settings), group_labels: groupLabelsOf(settings), bg_color: settings.bg_color || "",
+      site_title: siteTitle(settings), group_labels: groupLabelsOf(settings), home_groups: homeGroupsOf(settings), bg_color: settings.bg_color || "",
       alerts: alertsOf(settings),
       quota_mode: normalizeQuotaSettings(settings).mode,
       quota_count_mode: normalizeQuotaSettings(settings).count_mode,
@@ -1498,6 +1544,8 @@ export async function importData(db, data, nowSec) {
     if (settingsIn.bg_color) setS("bg_color", settingsIn.bg_color);
     if (settingsIn.group_labels && typeof settingsIn.group_labels === "object" && !Array.isArray(settingsIn.group_labels))
       setS("group_labels", JSON.stringify(groupLabelsOf({ group_labels: JSON.stringify(settingsIn.group_labels) })));
+    if (settingsIn.home_groups && typeof settingsIn.home_groups === "object" && !Array.isArray(settingsIn.home_groups))
+      setS("home_groups", JSON.stringify(normalizeHomeGroups(settingsIn.home_groups)));
     const qIn = normalizeQuotaSettings(settingsIn);
     if (settingsIn.quota_mode !== undefined) setS("quota_mode", qIn.mode);
     if (settingsIn.quota_count_mode !== undefined) setS("quota_count_mode", qIn.count_mode);
@@ -2008,6 +2056,41 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     }
     return json({ status: "ok" });
   }
+  if (path === "/api/group-order" && method === "POST") {
+    // In-group manual order for the 按种类 view; independent per group and
+    // never touches the global manual order (servers.sort).
+    const { data, error } = await readJson(req);
+    if (error) return json({ status: "error" }, error);
+    const group = String(data.group || "");
+    const order = Array.isArray(data.order) ? data.order.map(String) : null;
+    if (!order) return json({ status: "error" }, 400);
+    const servers = await getServers(db);
+    const ids = new Set(servers.map((s) => s.id));
+    const groups = normalizeHomeGroups(settings.home_groups || "{}", ids);
+    if (!["oracle", "aws", "vps"].includes(group) && !groups.custom.some((g) => g.id === group))
+      return json({ status: "error" }, 400);
+    if (new Set(order).size !== order.length || !order.every((id) => ids.has(id)))
+      return json({ status: "error" }, 400);
+    if (order.length) groups.orders[group] = order; else delete groups.orders[group];
+    await setSetting(db, "home_groups", JSON.stringify(groups));
+    return json({ status: "ok", home_groups: groups });
+  }
+  if (path === "/api/settings/groups" && method === "POST") {
+    const { data, error } = await readJson(req);
+    if (error) return json({ error: "请求格式不对" }, error);
+    if (!data.home_groups || typeof data.home_groups !== "object" || Array.isArray(data.home_groups))
+      return json({ error: "分组格式不对" }, 400);
+    const servers = await getServers(db);
+    const ids = new Set(servers.map((s) => s.id));
+    // Keep existing per-group orders for groups that survive the edit.
+    const prev = normalizeHomeGroups(settings.home_groups || "{}", ids);
+    const groups = normalizeHomeGroups(data.home_groups, ids);
+    for (const k of Object.keys(prev.orders))
+      if (groups.orders[k] === undefined && (["oracle", "aws", "vps"].includes(k) || groups.custom.some((g) => g.id === k)))
+        groups.orders[k] = prev.orders[k];
+    await setSetting(db, "home_groups", JSON.stringify(groups));
+    return json({ ok: true, home_groups: groups });
+  }
   if (path === "/api/unthrottle" && method === "POST") {
     const { data, error } = await readJson(req);
     if (error) return json({ status: "error" }, error);
@@ -2046,6 +2129,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     return json({
       site_title: siteTitle(settings),
       group_labels: groupLabelsOf(settings),
+      home_groups: homeGroupsOf(settings),
       bg_color: lightBgColor(settings.bg_color),
       dashboard_user: settings.dashboard_user || "admin",
       alerts: alertsOf(settings),

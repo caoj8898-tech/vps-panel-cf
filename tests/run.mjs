@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261229.10", "single VERSION constant is v20261229.10");
+    eq(VERSION, "v20261229.11", "single VERSION constant is v20261229.11");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -916,7 +916,7 @@ async function main() {
     eq(lightBgColor("#ffcc00"), "#ffcc00", "bright custom bg kept");
     eq(lightBgColor("junk"), "#eef1f4", "invalid bg defaults");
     ok(themeSnippet("#0a1e5e").includes("--panel-bg:#eef1f4"), "dark stored bg never reaches light page");
-    ok(setT.text.includes('id="theme_dark"') && setT.text.includes("深色模式") && setT.text.includes('<small style="margin-top:12px">手动切换只是临时的'), "settings has Apple dark-mode switch with temporary note lowered");
+    ok(setT.text.includes('id="theme_dark"') && setT.text.includes("深色模式") && setT.text.includes('<small style="margin-top:22px">手动切换只是临时的'), "settings has Apple dark-mode switch with temporary note lowered");
   }
 
   // --- D1 quota guard: density clamp + estimates + settings UI ---
@@ -1799,6 +1799,54 @@ async function main() {
       body: agentPayload({ ip: "2001:db8::7", rx_total: 1002000000, tx_total: 2002000000 }) });
     srvG = (await req(envG, "/api/state", { headers: authG, now: T0 + 120 })).json.servers.find((x) => x.id === "dual1");
     eq(srvG.ip6, "2001:db8::7", "old agent report keeps known ip6");
+  }
+
+  // --- custom groups + in-group manual order + hint further down ---
+  {
+    ok(SETTINGS_HTML.includes("＋ 新增分组") && SETTINGS_HTML.includes("选服务器（") &&
+       SETTINGS_HTML.includes("openGroupSheet") && SETTINGS_HTML.includes("创建分组"),
+       "settings appearance add-group button + pick-servers sheet");
+    ok(SETTINGS_HTML.includes('style="margin-top:22px">手动切换只是临时的'),
+       "dark-mode hint moved further down");
+    ok(DASHBOARD_HTML.includes("groupKeyOf") && DASHBOARD_HTML.includes("orderInGroup") &&
+       DASHBOARD_HTML.includes("/api/group-order") && DASHBOARD_HTML.includes("home_groups"),
+       "dashboard custom groups + per-group order save");
+    ok(!DASHBOARD_HTML.includes('if (homeViewMode === "kind") return;'),
+       "kind view no longer blocks long-press drag");
+    const envC = makeEnv(); const { auth: authC } = await setupAdmin(envC, "Group!Pass2");
+    for (const [id, name, type] of [["o1","甲骨文一","oracle"],["o2","甲骨文二","oracle"],["v1","普通一","vps"],["v2","普通二","vps"]])
+      await req(envC, "/api/settings/servers", { method: "POST", headers: authC,
+        body: { id, name, server_type: type, quota_gb: 2048, reset_day: 1 } });
+    const saveC = await req(envC, "/api/settings/groups", { method: "POST", headers: authC,
+      body: { home_groups: { custom: [{ id: "gmain", name: "主力机", members: ["o1", "v1", "o1", "ghost"] },
+                                       { id: "g2", name: "第二组", members: ["v1", "v2"] }], orders: {} } } });
+    eq(saveC.json.home_groups.custom[0].members.join(","), "o1,v1", "custom members deduped + unknown dropped");
+    eq(saveC.json.home_groups.custom[1].members.join(","), "v2", "server in only one custom group (first wins)");
+    let stC = await req(envC, "/api/state", { headers: authC });
+    eq(stC.json.home_groups.custom[0].name, "主力机", "state carries custom groups");
+    const setC = await req(envC, "/api/settings", { headers: authC });
+    eq(setC.json.home_groups.custom.length, 2, "settings carries custom groups");
+    const ord = await req(envC, "/api/group-order", { method: "POST", headers: authC,
+      body: { group: "gmain", order: ["v1", "o1"] } });
+    eq(ord.json.home_groups.orders.gmain.join(","), "v1,o1", "in-group order saved");
+    const ordAuto = await req(envC, "/api/group-order", { method: "POST", headers: authC,
+      body: { group: "oracle", order: ["o2"] } });
+    eq(ordAuto.json.home_groups.orders.oracle.join(","), "o2", "auto group order saved independently");
+    eq(ordAuto.json.home_groups.orders.gmain.join(","), "v1,o1", "other group order untouched");
+    const badGroup = await req(envC, "/api/group-order", { method: "POST", headers: authC,
+      body: { group: "nope", order: ["o1"] } });
+    eq(badGroup.status, 400, "unknown group order rejected");
+    // editing groups (rename) keeps surviving group orders
+    const ren = await req(envC, "/api/settings/groups", { method: "POST", headers: authC,
+      body: { home_groups: { custom: [{ id: "gmain", name: "主力", members: ["o1", "v1"] }], orders: {} } } });
+    eq(ren.json.home_groups.orders.gmain.join(","), "v1,o1", "group edit keeps in-group order");
+    eq(ren.json.home_groups.custom.length, 1, "deleted group gone (members fall back to auto)");
+    // global manual order untouched by group orders
+    stC = await req(envC, "/api/state", { headers: authC });
+    eq(stC.json.servers.map((x) => x.id).join(","), "o1,o2,v1,v2", "manual order untouched by group sorting");
+    // export carries home_groups
+    const exp = await req(envC, "/api/settings/export", { headers: authC });
+    eq(exp.json.settings.home_groups.custom[0].name, "主力", "export carries custom groups");
   }
 console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

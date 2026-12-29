@@ -70,6 +70,21 @@ html[data-theme="dark"] .srvgroup:after{border-top-color:#38383a}
 html[data-theme="dark"] .srvswitches .swrow{background:#1c1c1e;border-color:#38383a}
 }
 small{color:#8a97a5}code{word-break:break-all}
+.cgtitle{font-size:13px;font-weight:700;color:#2563eb;margin:16px 0 2px}
+.cgrow{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px dashed #edf1f4}
+.cgrow input{flex:1;min-width:0}
+.cgrow button{margin:0;padding:8px 12px;font-size:13.5px;white-space:nowrap}
+.addgroup{display:block;width:100%;margin:12px 0 0;padding:13px;background:transparent;color:#2563eb;border:1.5px dashed #b9cfe8;border-radius:12px;font-size:15px;font-weight:600}
+.groupsearch{display:flex;align-items:center;gap:7px;background:#e9e9ee;border-radius:999px;padding:8px 14px;margin:4px 0 10px;color:#8a97a5}
+.groupsearch input{flex:1;border:0;background:transparent;padding:0;font-size:15px;outline:none;min-width:0}
+.grouprow{display:flex;align-items:center;gap:10px;width:100%;margin:0;padding:13px 2px;background:transparent;color:inherit;border-bottom:1px solid #e5e5ea;border-radius:0;font-size:15px;text-align:left}
+.grouprow .gname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.grouprow .gcheck{color:#2563eb;font-weight:800;font-size:17px;width:22px;text-align:center;flex:none}
+.groupdone{width:100%;margin:14px 0 0;padding:13px;font-size:15px;font-weight:700;border-radius:12px}
+html[data-theme="dark"] .cgrow{border-top-color:#38383a}
+html[data-theme="dark"] .addgroup{border-color:#3a4a63}
+html[data-theme="dark"] .groupsearch{background:#2c2c2e}
+html[data-theme="dark"] .grouprow{border-bottom-color:#38383a}
 .seg{display:flex;background:#eef1f4;border-radius:12px;padding:3px;margin:10px 0}
 .seg button{flex:1;margin:0;background:transparent;color:#2b3440;border-radius:9px;padding:9px 4px;font-size:15px}
 .seg button.on{background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.14);font-weight:700}
@@ -199,10 +214,12 @@ button:disabled{background:#e9e9ea;color:#a7b0ba;cursor:not-allowed}
 <div><label>首页分组名 · 甲骨文组</label><input id="s_gl_oracle" maxlength="32" placeholder="甲骨文 Oracle"></div>
 <div><label>首页分组名 · AWS 组</label><input id="s_gl_aws" maxlength="32" placeholder="AWS"></div>
 <div><label>首页分组名 · 普通组</label><input id="s_gl_vps" maxlength="32" placeholder="普通 VPS"></div>
-<div class="swrow"><span>深色模式</span><span class="swstate" id="st_theme_dark">关闭</span><label class="switch"><input type="checkbox" id="theme_dark" onchange="window.__setManualTheme&&window.__setManualTheme(this.checked?\'dark\':\'light\')"><span class="track"></span><span class="knob"></span></label></div><small style="margin-top:12px">手动切换只是临时的，到了早上 7 点 / 晚上 6 点会自动按时间切换。</small><div><label>背景颜色（如 #eef1f4）</label><input id="s_bg" type="color" oninput="previewBg(this.value)"></div></div>
+<div class="swrow"><span>深色模式</span><span class="swstate" id="st_theme_dark">关闭</span><label class="switch"><input type="checkbox" id="theme_dark" onchange="window.__setManualTheme&&window.__setManualTheme(this.checked?\'dark\':\'light\')"><span class="track"></span><span class="knob"></span></label></div><small style="margin-top:22px">手动切换只是临时的，到了早上 7 点 / 晚上 6 点会自动按时间切换。</small><div><label>背景颜色（如 #eef1f4）</label><input id="s_bg" type="color" oninput="previewBg(this.value)"></div></div>
+<div class="cgtitle">自定义分组</div><div id="custom_groups"></div>
+<button type="button" class="addgroup" onclick="openGroupSheet(-1)">＋ 新增分组</button>
 <button onclick="saveAppearance()">保存外观</button>
 <div class="msg" id="appearance_msg"></div>
-<small>首页点「按种类」时按这三个分组名显示（甲骨文 / AWS / 其他服务器自动归组），清空保存恢复默认名。选颜色时本页立刻预览，保存后白天（北京时间 07:00-18:00）首页/详情/对比都用这个背景；夜间 18:00-07:00 自动整页深色，不用手动切。</small></div>
+<small>首页点「按种类」时按这三个分组名显示（甲骨文 / AWS / 其他服务器自动归组），清空保存恢复默认名。自定义分组里的服务器不再进上面三组，删组后自动回原分组；每组内部可长按拖动排序。选颜色时本页立刻预览，保存后白天（北京时间 07:00-18:00）首页/详情/对比都用这个背景；夜间 18:00-07:00 自动整页深色，不用手动切。</small></div>
 
 <div class="card"><h2>告警推送</h2>
 <div class="swrow"><span>开启告警</span><span class="swstate" id="st_a_enabled">开启</span><label class="switch"><input type="checkbox" id="a_enabled" checked onchange="toggleAlerts(this)"><span class="track"></span><span class="knob"></span></label></div>
@@ -242,6 +259,15 @@ button:disabled{background:#e9e9ea;color:#a7b0ba;cursor:not-allowed}
 <div class="modalwrap" id="domain_modal"><div class="modal"><h3 id="dm_title"></h3><p id="dm_text"></p>
 <div class="mbtns"><button class="ghost" onclick="closeDomainModal(false)">取消</button><button id="dm_ok" onclick="closeDomainModal(true)"></button></div></div></div>
 
+<div class="datewrap" id="group_wrap" onclick="if(event.target===this)closeGroupSheet()"><div class="datesheet" role="dialog" aria-modal="true" aria-labelledby="group_title">
+<div class="datehandle"></div>
+<div class="datehead"><h3 id="group_title">新增分组</h3><button type="button" class="datecancel" onclick="closeGroupSheet()">取消</button></div>
+<div class="datesub">勾选哪几台服务器放进这一组；已在别的自定义组里的，勾选后会移到这一组。</div>
+<div><label>分组名</label><input id="group_name" maxlength="32" placeholder="如：主力机"></div>
+<div class="groupsearch"><span>⌕</span><input id="group_search" placeholder="搜索服务器" oninput="renderGroupRows()"></div>
+<div id="group_rows"></div>
+<button type="button" class="groupdone" id="group_done" onclick="confirmGroupSheet()">创建分组（0 台）</button>
+</div></div>
 <div class="datewrap" id="date_wrap" onclick="if(event.target===this)closeDatePicker()"><div class="datesheet" id="date_sheet" role="dialog" aria-modal="true" aria-labelledby="date_title">
 <div class="datehandle" id="date_handle"></div>
 <div class="datehead"><h3 id="date_title">选择日期</h3><button type="button" class="datecancel" onclick="closeDatePicker()">取消</button></div>
@@ -355,7 +381,7 @@ async function load(){
  document.getElementById("a_sckey").value=a.serverchan_sendkey||"";
  document.getElementById("a_webhook").value=a.webhook_url||"";
  var sc=DATA.serverchan_today||{used:0,limit:5};document.getElementById("a_sc_today").textContent="今日方糖已用 "+sc.used+"/"+sc.limit+(sc.used>=sc.limit?"，今天后面的告警走 Telegram":"");
- renderPairing();renderServers();renderMonitor(DATA.monitor);renderQuota(DATA.quota);renderDomains(DATA.domain_reminders);
+ renderPairing();renderServers();renderCustomGroups();renderMonitor(DATA.monitor);renderQuota(DATA.quota);renderDomains(DATA.domain_reminders);
 }
 var lastCreatedId="";
 function pairTime(ts){if(!ts)return "";var d=new Date((Number(ts)+8*3600)*1000),p2=function(n){return String(n).padStart(2,"0");};return "申请于 "+p2(d.getUTCMonth()+1)+"-"+p2(d.getUTCDate())+" "+p2(d.getUTCHours())+":"+p2(d.getUTCMinutes())+"（北京时间）";}
@@ -624,6 +650,66 @@ async function saveAlerts(){try{await post("/api/settings/alerts",{enabled:c("a_
 async function testAlerts(){try{msg("正在发送测试推送…");var d=await post("/api/settings/alerts/test",{});if(d.error)throw new Error(d.error);load();msg("测试推送已发送："+(d.channels.join("、")||"没有配置任何通道"));}catch(e){msg("测试推送失败："+e.message,1);}}
 function effBg(c){var m=/^#([0-9a-fA-F]{6})$/.exec(c||"");if(!m)return"#eef1f4";var n=parseInt(m[1],16);function lin(x){x/=255;return x<=0.03928?x/12.92:Math.pow((x+0.055)/1.055,2.4);}var lum=0.2126*lin(n>>16&255)+0.7152*lin(n>>8&255)+0.0722*lin(n&255);return lum>0.3?c:"#eef1f4";}
 function previewBg(c){if(document.documentElement.getAttribute("data-theme")!=="dark")document.body.style.background=effBg(c);}
+function homeGroups(){if(!DATA.home_groups||typeof DATA.home_groups!=="object")DATA.home_groups={custom:[],orders:{}};if(!Array.isArray(DATA.home_groups.custom))DATA.home_groups.custom=[];return DATA.home_groups;}
+function renderCustomGroups(){
+ var box=document.getElementById("custom_groups");if(!box)return;
+ var list=homeGroups().custom;
+ box.innerHTML=list.length?list.map(function(g,i){
+  return '<div class="cgrow"><input value="'+esc(g.name)+'" maxlength="32" aria-label="分组名" onchange="renameGroup('+i+',this.value)">'+
+  '<button type="button" class="ghost" onclick="openGroupSheet('+i+')">选服务器（'+(g.members||[]).length+' 台）</button>'+
+  '<button type="button" class="danger" onclick="deleteGroup('+i+')">删除</button></div>';
+ }).join(""):"<small>还没有自定义分组，点下面「＋ 新增分组」建一个。</small>";
+}
+async function saveGroups(okText){
+ try{var d=await post("/api/settings/groups",{home_groups:homeGroups()});if(d&&d.home_groups)DATA.home_groups=d.home_groups;renderCustomGroups();msg(okText||"分组已保存");}
+ catch(e){msg(e.message,1);load();}
+}
+function renameGroup(i,name){
+ var g=homeGroups().custom[i];if(!g)return;
+ name=String(name||"").replace(/\\s+/g," ").trim().slice(0,32);
+ if(!name){msg("分组名不能为空",1);renderCustomGroups();return;}
+ g.name=name;saveGroups("分组名已保存");
+}
+function deleteGroup(i){
+ var g=homeGroups().custom[i];if(!g)return;
+ if(!confirm("删除分组「"+g.name+"」？组里的服务器会回到原来的自动分组。"))return;
+ homeGroups().custom.splice(i,1);saveGroups("分组已删除，服务器已回原分组");
+}
+var groupPick={idx:-1,sel:{}};
+function openGroupSheet(idx){
+ var g=idx>=0?homeGroups().custom[idx]:null;
+ groupPick={idx:idx,sel:{}};
+ (g?(g.members||[]):[]).forEach(function(id){groupPick.sel[id]=1;});
+ document.getElementById("group_title").textContent=g?("选服务器 · "+g.name):"新增分组";
+ document.getElementById("group_name").value=g?g.name:"";
+ document.getElementById("group_search").value="";
+ renderGroupRows();
+ document.getElementById("group_wrap").className="datewrap show";
+ document.body.style.overflow="hidden";
+}
+function closeGroupSheet(){document.getElementById("group_wrap").className="datewrap";document.body.style.overflow="";}
+function renderGroupRows(){
+ var q=String(document.getElementById("group_search").value||"").trim().toLowerCase();
+ var rows=(DATA.servers||[]).filter(function(sv){return !q||(srvDisplayName(sv)+" "+sv.id).toLowerCase().indexOf(q)>=0;});
+ document.getElementById("group_rows").innerHTML=rows.length?rows.map(function(sv){
+  var on=!!groupPick.sel[sv.id];
+  return '<button type="button" class="grouprow" onclick="toggleGroupPick(\\''+esc(sv.id)+'\\')"><span class="gname">'+esc(srvDisplayName(sv))+srvIdSuffix(sv)+'</span><span class="gcheck">'+(on?"✓":"")+"</span></button>";
+ }).join(""):"<small>没有符合的服务器</small>";
+ var n=Object.keys(groupPick.sel).length;
+ document.getElementById("group_done").textContent=(groupPick.idx>=0?"完成":"创建分组")+"（"+n+" 台）";
+}
+function toggleGroupPick(id){if(groupPick.sel[id])delete groupPick.sel[id];else groupPick.sel[id]=1;renderGroupRows();}
+function confirmGroupSheet(){
+ var name=String(document.getElementById("group_name").value||"").replace(/\\s+/g," ").trim().slice(0,32);
+ if(!name){msg("先填分组名",1);document.getElementById("group_name").focus();return;}
+ var members=Object.keys(groupPick.sel);
+ var hg=homeGroups();
+ hg.custom.forEach(function(g,i){if(i!==groupPick.idx)g.members=(g.members||[]).filter(function(id){return members.indexOf(id)<0;});});
+ if(groupPick.idx>=0){hg.custom[groupPick.idx].name=name;hg.custom[groupPick.idx].members=members;}
+ else hg.custom.push({id:"g"+Date.now().toString(36)+Math.random().toString(36).slice(2,7),name:name,members:members});
+ closeGroupSheet();
+ saveGroups(groupPick.idx>=0?"分组已保存":"分组已创建，首页「按种类」里看");
+}
 async function saveAppearance(){try{await post("/api/settings/appearance",{site_title:v("s_title"),bg_color:v("s_bg"),group_labels:{oracle:v("s_gl_oracle"),aws:v("s_gl_aws"),vps:v("s_gl_vps")}}).then(function(d){if(d&&d.group_labels){document.getElementById("s_gl_oracle").value=d.group_labels.oracle;document.getElementById("s_gl_aws").value=d.group_labels.aws;document.getElementById("s_gl_vps").value=d.group_labels.vps;}});if(document.documentElement.getAttribute("data-theme")!=="dark")document.body.style.background=effBg(v("s_bg"));document.documentElement.style.setProperty("--panel-bg",effBg(v("s_bg")));document.getElementById("s_bg").value=effBg(v("s_bg"));var m=document.getElementById("appearance_msg");if(m){m.textContent="外观已保存，背景已生效";m.className="msg";}msg("外观已保存，背景已生效");}catch(e){var m2=document.getElementById("appearance_msg");if(m2){m2.textContent="保存失败："+e.message;m2.className="msg err";}msg(e.message,1);}}
 async function savePassword(){try{await post("/api/settings/password",{username:v("p_user"),current_password:v("p_cur"),new_password:v("p_new")});msg("登录账号已修改，下次登录用新密码");}catch(e){msg(e.message,1);}}
 async function exportBackup(){
