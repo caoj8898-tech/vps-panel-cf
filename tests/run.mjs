@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261229.5", "single VERSION constant is v20261229.5");
+    eq(VERSION, "v20261229.6", "single VERSION constant is v20261229.6");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1663,9 +1663,9 @@ async function main() {
        SETTINGS_HTML.includes('class="c4 m4"><label>名称') &&
        SETTINGS_HTML.includes('class="c6 m3"><label>地区中文') &&
        SETTINGS_HTML.includes('class="c4 m2"><label>计费方式') &&
-       SETTINGS_HTML.includes('class="c4 m6"><label>到期日') &&
-       SETTINGS_HTML.includes('class="c4 m6"><label>手动开通日期') &&
-       !SETTINGS_HTML.includes('.srvform input[type=date]{font-size:13px') &&
+       SETTINGS_HTML.includes('class="c4 m3"><label>到期日') &&
+       SETTINGS_HTML.includes('class="c4 m3"><label>手动开通日期') &&
+       SETTINGS_HTML.includes('.srvform input[type=date]{font-size:14.5px;padding:9px 6px}') &&
        SETTINGS_HTML.includes('class="c4 m2"><label>限速触发') &&
        SETTINGS_HTML.includes('class="srvbtns"'),
        "phone grouped layout: compact side-by-side fields and one button row");

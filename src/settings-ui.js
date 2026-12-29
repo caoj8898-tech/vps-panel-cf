@@ -45,6 +45,7 @@ a{color:#2563eb;text-decoration:none}.backbtn{font-size:20px;font-weight:400;pad
 .srvform .m2{grid-column:span 2}.srvform .m3{grid-column:span 3}.srvform .m4{grid-column:span 4}.srvform .m6{grid-column:span 6}
 .srvform label{margin:8px 0 4px;line-height:1.35}
 .srvform input,.srvform select{min-width:0;padding:9px 8px}
+.srvform input[type=date]{font-size:14.5px;padding:9px 6px}
 .srvform .quotapair{gap:0 10px}
 .srvgroup{display:flex;align-items:center;gap:12px;grid-column:1/-1;color:#2563eb;font-size:13px;font-weight:700;margin:14px 0 2px}
 .srvform .grid>.srvgroup{flex-direction:row;justify-content:flex-start}
@@ -297,8 +298,8 @@ function srvForm(s){
  '<div class="c4 m2"><label>每月重置日（1-28）</label><input id="f_reset_'+s.id+'" type="number" min="1" max="28" value="'+(s.reset_day||1)+'"></div>'+
  '<div class="c4 m2"><label>重置时区</label><select id="f_tz_'+s.id+'"><option value="local"'+(s.period_tz!=="utc"?" selected":"")+'>北京时间</option><option value="utc"'+(s.period_tz==="utc"?" selected":"")+'>UTC</option></select></div>'+
  '<div class="srvgroup">日期与类型</div>'+
- '<div class="c4 m6"><label>到期日（清空=无限期）</label><input id="f_expire_'+s.id+'" type="date" value="'+esc(s.expire_date||"")+'"></div>'+
- '<div class="c4 m6"><label>手动开通日期（存活天数用，清空=自动识别）</label><input id="f_created_'+s.id+'" type="date" value="'+esc(s.created_manual||"")+'"></div>'+
+ '<div class="c4 m3"><label>到期日（清空=无限期）</label><input id="f_expire_'+s.id+'" type="date" value="'+esc(s.expire_date||"")+'"></div>'+
+ '<div class="c4 m3"><label>手动开通日期（存活天数用，清空=自动识别）</label><input id="f_created_'+s.id+'" type="date" value="'+esc(s.created_manual||"")+'"></div>'+
  '<div class="c4 m3"><label>服务器类型</label><select id="f_type_'+s.id+'"><option value="auto"'+(!s.server_type||s.server_type==="auto"?" selected":"")+'>自动识别（甲骨文/普通 VPS）</option><option value="oracle"'+(s.server_type==="oracle"?" selected":"")+'>甲骨文（存活天数 · 无限期）</option><option value="vps"'+(s.server_type==="vps"?" selected":"")+'>普通 VPS（在线天数）</option></select></div>'+
  '<div class="c6 m3"><label>存活 / 在线天数（手动改，留空不改）</label><input id="f_days_'+s.id+'" type="number" min="0" step="1" placeholder="如 18，改完从这个数接着累计"></div>'+
 
