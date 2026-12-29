@@ -39,7 +39,21 @@ a{color:#2563eb;text-decoration:none}.backbtn{font-size:20px;font-weight:400;pad
 .swrow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px dashed #edf1f4;font-size:14px}
 .srv{border:1px solid #e3eaf0;border-radius:12px;padding:12px;margin:10px 0}
 .srv summary{cursor:pointer;font-weight:700}
-.srvgroup{display:none}
+@media(max-width:1023px){
+.srvform .grid{grid-template-columns:repeat(6,1fr);gap:2px 10px}
+.srvform .grid>div{display:flex;flex-direction:column;justify-content:flex-end;min-width:0}
+.srvform .m2{grid-column:span 2}.srvform .m3{grid-column:span 3}.srvform .m4{grid-column:span 4}.srvform .m6{grid-column:span 6}
+.srvform label{margin:8px 0 4px;line-height:1.35}
+.srvform input,.srvform select{min-width:0;padding:9px 8px}
+.srvform .quotapair{gap:0 10px}
+.srvgroup{display:flex;align-items:center;gap:12px;grid-column:1/-1;color:#2563eb;font-size:13px;font-weight:700;margin:14px 0 2px}
+.srvform .grid>.srvgroup{flex-direction:row;justify-content:flex-start}
+.srvform .grid>.srvgroup:first-child{margin-top:4px}
+.srvgroup:after{content:"";flex:1;border-top:1px solid #e3eaf0}
+.srvbtns{display:flex;gap:6px}
+.srvbtns button{flex:1;margin:12px 0 0;padding:9px 4px;font-size:13.5px;white-space:nowrap}
+html[data-theme="dark"] .srvgroup:after{border-top-color:#38383a}
+}
 @media(min-width:1024px){
 .srvform{background:#f8fafc;padding:16px 18px}
 .srvform .grid{grid-template-columns:repeat(12,1fr);gap:4px 14px}
@@ -269,39 +283,39 @@ function srvForm(s){
  return '<details class="srv srvform"><summary>'+srvDisplayHtml(s)+srvIdSuffix(s)+"</summary>"+
  '<div class="grid">'+
  '<div class="srvgroup">基本信息</div>'+
- '<div class="c4"><label>名称（可留空，只显示服务商）</label><input id="f_name_'+s.id+'" value="'+esc(s.name)+'"></div>'+
- '<div class="c2"><label>国家代码</label><input id="f_country_'+s.id+'" maxlength="2" value="'+esc(s.country||"")+'"></div>'+
- '<div class="c6"><label>服务商（留空=按 IP 自动查）</label><input id="f_provider_'+s.id+'" placeholder="'+esc(s.provider_auto||"自动查询")+'" value="'+esc(s.provider_manual||"")+'"></div>'+
- '<div class="c6"><label>地区中文（留空=自动）</label><input id="f_region_zh_'+s.id+'" placeholder="'+esc(s.region_zh_auto||"自动查询")+'" value="'+esc(s.region_zh_manual||"")+'"></div>'+
- '<div class="c6"><label>地区英文（留空=自动）</label><input id="f_region_en_'+s.id+'" placeholder="'+esc(s.region_en_auto||"自动查询")+'" value="'+esc(s.region_en_manual||"")+'"></div>'+
+ '<div class="c4 m4"><label>名称（可留空，只显示服务商）</label><input id="f_name_'+s.id+'" value="'+esc(s.name)+'"></div>'+
+ '<div class="c2 m2"><label>国家代码</label><input id="f_country_'+s.id+'" maxlength="2" value="'+esc(s.country||"")+'"></div>'+
+ '<div class="c6 m6"><label>服务商（留空=按 IP 自动查）</label><input id="f_provider_'+s.id+'" placeholder="'+esc(s.provider_auto||"自动查询")+'" value="'+esc(s.provider_manual||"")+'"></div>'+
+ '<div class="c6 m3"><label>地区中文（留空=自动）</label><input id="f_region_zh_'+s.id+'" placeholder="'+esc(s.region_zh_auto||"自动查询")+'" value="'+esc(s.region_zh_manual||"")+'"></div>'+
+ '<div class="c6 m3"><label>地区英文（留空=自动）</label><input id="f_region_en_'+s.id+'" placeholder="'+esc(s.region_en_auto||"自动查询")+'" value="'+esc(s.region_en_manual||"")+'"></div>'+
  '<div class="srvgroup">流量</div>'+
  '<div class="quotarow"><div class="quotapair">'+
  '<div><label>月流量上限 GB（2TB=2048）</label><input id="f_quota_'+s.id+'" type="number" step="any" value="'+(s.quota_gb||0)+'"></div>'+
  '<div><label>官方已用校准 GB（留空不改）</label><input id="f_cal_'+s.id+'" type="number" step="any" min="0" value="" placeholder="如 258.50"></div>'+
  '</div><small class="quotahint">面板当前 '+(s.monthly_used_gb==null?"—":Number(s.monthly_used_gb).toFixed(2))+' GB · 填商家页面当前已用，保存后首页月流量对齐官方值，之后继续累计；填 0 清除校准。平时这栏留空。</small></div>'+
- '<div class="c4"><label>计费方式</label><select id="f_mode_'+s.id+'">'+["tx","rx","both","max"].map(function(m){return '<option value="'+m+'"'+(s.net_mode===m?" selected":"")+">"+({tx:"仅出站 (Tx)",rx:"仅入站 (Rx)",both:"双向",max:"双向取大"})[m]+"</option>";}).join("")+'</select></div>'+
- '<div class="c4"><label>每月重置日（1-28）</label><input id="f_reset_'+s.id+'" type="number" min="1" max="28" value="'+(s.reset_day||1)+'"></div>'+
- '<div class="c4"><label>重置时区</label><select id="f_tz_'+s.id+'"><option value="local"'+(s.period_tz!=="utc"?" selected":"")+'>北京时间</option><option value="utc"'+(s.period_tz==="utc"?" selected":"")+'>UTC</option></select></div>'+
+ '<div class="c4 m2"><label>计费方式</label><select id="f_mode_'+s.id+'">'+["tx","rx","both","max"].map(function(m){return '<option value="'+m+'"'+(s.net_mode===m?" selected":"")+">"+({tx:"仅出站 (Tx)",rx:"仅入站 (Rx)",both:"双向",max:"双向取大"})[m]+"</option>";}).join("")+'</select></div>'+
+ '<div class="c4 m2"><label>每月重置日（1-28）</label><input id="f_reset_'+s.id+'" type="number" min="1" max="28" value="'+(s.reset_day||1)+'"></div>'+
+ '<div class="c4 m2"><label>重置时区</label><select id="f_tz_'+s.id+'"><option value="local"'+(s.period_tz!=="utc"?" selected":"")+'>北京时间</option><option value="utc"'+(s.period_tz==="utc"?" selected":"")+'>UTC</option></select></div>'+
  '<div class="srvgroup">日期与类型</div>'+
- '<div class="c4"><label>到期日（清空=无限期）</label><input id="f_expire_'+s.id+'" type="date" value="'+esc(s.expire_date||"")+'"></div>'+
- '<div class="c4"><label>手动开通日期（存活天数用，清空=自动识别）</label><input id="f_created_'+s.id+'" type="date" value="'+esc(s.created_manual||"")+'"></div>'+
- '<div class="c4"><label>服务器类型</label><select id="f_type_'+s.id+'"><option value="auto"'+(!s.server_type||s.server_type==="auto"?" selected":"")+'>自动识别（甲骨文/普通 VPS）</option><option value="oracle"'+(s.server_type==="oracle"?" selected":"")+'>甲骨文（存活天数 · 无限期）</option><option value="vps"'+(s.server_type==="vps"?" selected":"")+'>普通 VPS（在线天数）</option></select></div>'+
- '<div class="c6"><label>存活 / 在线天数（手动改，留空不改）</label><input id="f_days_'+s.id+'" type="number" min="0" step="1" placeholder="如 18，改完从这个数接着累计"></div>'+
+ '<div class="c4 m3"><label>到期日（清空=无限期）</label><input id="f_expire_'+s.id+'" type="date" value="'+esc(s.expire_date||"")+'"></div>'+
+ '<div class="c4 m3"><label>手动开通日期（存活天数用，清空=自动识别）</label><input id="f_created_'+s.id+'" type="date" value="'+esc(s.created_manual||"")+'"></div>'+
+ '<div class="c4 m3"><label>服务器类型</label><select id="f_type_'+s.id+'"><option value="auto"'+(!s.server_type||s.server_type==="auto"?" selected":"")+'>自动识别（甲骨文/普通 VPS）</option><option value="oracle"'+(s.server_type==="oracle"?" selected":"")+'>甲骨文（存活天数 · 无限期）</option><option value="vps"'+(s.server_type==="vps"?" selected":"")+'>普通 VPS（在线天数）</option></select></div>'+
+ '<div class="c6 m3"><label>存活 / 在线天数（手动改，留空不改）</label><input id="f_days_'+s.id+'" type="number" min="0" step="1" placeholder="如 18，改完从这个数接着累计"></div>'+
 
  '<div class="srvgroup">限速与断流</div>'+
- '<div class="c4"><label>限速触发 %</label><input id="f_thpct_'+s.id+'" type="number" step="any" value="'+(th.pct==null?80:th.pct)+'"></div>'+
- '<div class="c4"><label>限速 Mbps</label><input id="f_thmbps_'+s.id+'" type="number" step="any" value="'+(th.mbps==null?5:th.mbps)+'"></div>'+
- '<div class="c4"><label>断流触发 %</label><input id="f_copct_'+s.id+'" type="number" step="any" value="'+(co.pct==null?95:co.pct)+'"></div>'+
+ '<div class="c4 m2"><label>限速触发 %</label><input id="f_thpct_'+s.id+'" type="number" step="any" value="'+(th.pct==null?80:th.pct)+'"></div>'+
+ '<div class="c4 m2"><label>限速 Mbps</label><input id="f_thmbps_'+s.id+'" type="number" step="any" value="'+(th.mbps==null?5:th.mbps)+'"></div>'+
+ '<div class="c4 m2"><label>断流触发 %</label><input id="f_copct_'+s.id+'" type="number" step="any" value="'+(co.pct==null?95:co.pct)+'"></div>'+
  '</div>'+
  '<div class="srvgroup">开关</div><div class="srvswitches">'+
  '<div class="swrow"><span>显示存活 / 在线天数</span>'+sw("f_alive_"+s.id,!!s.show_alive,"toggleAlive(\\'"+s.id+"\\',this)")+'</div>'+
  '<div class="swrow"><span>流量达标自动限速</span>'+sw("f_then_"+s.id,!!th.enabled,"toggleServerFlag(\\'"+s.id+"\\',\\'throttle_enabled\\',this)")+'</div>'+
  '<div class="swrow"><span>流量达标保底断流</span>'+sw("f_coen_"+s.id,!!co.enabled,"toggleServerFlag(\\'"+s.id+"\\',\\'cutoff_enabled\\',this)")+'</div></div>'+
- '<small>Agent Token 不显示（安装走自动配对，不用填 Token）。</small><br>'+
- '<button onclick="saveServer(\\''+s.id+'\\')">保存</button>'+
+ '<small>Agent Token 不显示（安装走自动配对，不用填 Token）。</small>'+
+ '<div class="srvbtns"><button onclick="saveServer(\\''+s.id+'\\')">保存</button>'+
  '<button class="ghost" onclick="showInstall(\\''+s.id+'\\')">安装命令</button>'+
  '<button class="ghost" onclick="rotateToken(\\''+s.id+'\\')">换 Token</button>'+
- '<button class="danger" onclick="deleteServer(\\''+s.id+'\\')">删除服务器</button></details>';
+ '<button class="danger" onclick="deleteServer(\\''+s.id+'\\')">删除服务器</button></div></details>';
 }
 function renderServers(){document.getElementById("servers").innerHTML=(DATA.servers||[]).map(srvForm).join("")||"<small>还没有服务器，先在下面新建。</small>";}
 function v(id){return document.getElementById(id).value;}
