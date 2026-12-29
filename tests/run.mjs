@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261229.9", "single VERSION constant is v20261229.9");
+    eq(VERSION, "v20261229.10", "single VERSION constant is v20261229.10");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -916,7 +916,7 @@ async function main() {
     eq(lightBgColor("#ffcc00"), "#ffcc00", "bright custom bg kept");
     eq(lightBgColor("junk"), "#eef1f4", "invalid bg defaults");
     ok(themeSnippet("#0a1e5e").includes("--panel-bg:#eef1f4"), "dark stored bg never reaches light page");
-    ok(setT.text.includes('id="theme_dark"') && setT.text.includes("深色模式") && setT.text.includes("手动切换只是临时的"), "settings has Apple dark-mode switch with temporary note");
+    ok(setT.text.includes('id="theme_dark"') && setT.text.includes("深色模式") && setT.text.includes('<small style="margin-top:12px">手动切换只是临时的'), "settings has Apple dark-mode switch with temporary note lowered");
   }
 
   // --- D1 quota guard: density clamp + estimates + settings UI ---

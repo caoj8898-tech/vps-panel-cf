@@ -199,7 +199,7 @@ button:disabled{background:#e9e9ea;color:#a7b0ba;cursor:not-allowed}
 <div><label>首页分组名 · 甲骨文组</label><input id="s_gl_oracle" maxlength="32" placeholder="甲骨文 Oracle"></div>
 <div><label>首页分组名 · AWS 组</label><input id="s_gl_aws" maxlength="32" placeholder="AWS"></div>
 <div><label>首页分组名 · 普通组</label><input id="s_gl_vps" maxlength="32" placeholder="普通 VPS"></div>
-<div class="swrow"><span>深色模式</span><span class="swstate" id="st_theme_dark">关闭</span><label class="switch"><input type="checkbox" id="theme_dark" onchange="window.__setManualTheme&&window.__setManualTheme(this.checked?\'dark\':\'light\')"><span class="track"></span><span class="knob"></span></label></div><small>手动切换只是临时的，到了早上 7 点 / 晚上 6 点会自动按时间切换。</small><div><label>背景颜色（如 #eef1f4）</label><input id="s_bg" type="color" oninput="previewBg(this.value)"></div></div>
+<div class="swrow"><span>深色模式</span><span class="swstate" id="st_theme_dark">关闭</span><label class="switch"><input type="checkbox" id="theme_dark" onchange="window.__setManualTheme&&window.__setManualTheme(this.checked?\'dark\':\'light\')"><span class="track"></span><span class="knob"></span></label></div><small style="margin-top:12px">手动切换只是临时的，到了早上 7 点 / 晚上 6 点会自动按时间切换。</small><div><label>背景颜色（如 #eef1f4）</label><input id="s_bg" type="color" oninput="previewBg(this.value)"></div></div>
 <button onclick="saveAppearance()">保存外观</button>
 <div class="msg" id="appearance_msg"></div>
 <small>首页点「按种类」时按这三个分组名显示（甲骨文 / AWS / 其他服务器自动归组），清空保存恢复默认名。选颜色时本页立刻预览，保存后白天（北京时间 07:00-18:00）首页/详情/对比都用这个背景；夜间 18:00-07:00 自动整页深色，不用手动切。</small></div>
