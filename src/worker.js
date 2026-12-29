@@ -223,6 +223,16 @@ export function monthlyUsed(srv, pkey, mrx, mtx) {
   const used = { tx, rx, both: rx + tx, max: Math.max(rx, tx) }[srv.net_mode || "tx"] ?? tx;
   return used + (String(srv.used_offset_period || "") === pkey ? num(srv.used_offset) : 0);
 }
+// Manual official-traffic calibration: the user fills the provider page's
+// current used GB (GiB accounting, GB label); we store only the delta
+// against the panel's own accumulation (+vnStat baseline) for this period,
+// so the card aligns to the official number at save time and keeps
+// accumulating from there. Re-calibrating replaces the delta, never stacks;
+// the next period ignores it (used_offset_period mismatch).
+export function officialCalibrationOffset(srv, pkey, mrx, mtx, officialGb) {
+  const base = monthlyUsed({ ...srv, used_offset: 0, used_offset_period: "" }, pkey, mrx, mtx);
+  return Math.round(num(officialGb) * GIB) - base;
+}
 export function throttleInstruction(srv, nowSec, mrx, mtx) {
   const pkey = periodKey(srv, nowSec);
   const used = monthlyUsed(srv, pkey, mrx, mtx);
@@ -1072,6 +1082,14 @@ export async function handleReport(db, settings, srv, payload, nowSec, fetchFn =
     const offTx = Math.max(0, Math.trunc(num(payload.vnstat_tx)) - curTx);
     if (String(srv.vnstat_period || "") !== pkeyV ||
         Math.abs(num(srv.vnstat_rx) - offRx) > 1048576 || Math.abs(num(srv.vnstat_tx) - offTx) > 1048576) {
+      // If the user manually calibrated to the official number this period,
+      // absorb the vnStat baseline change into the calibration delta so the
+      // total stays aligned instead of double-counting the missed traffic.
+      if (String(srv.used_offset_period || "") === pkey) {
+        const before = monthlyUsed(srv, pkey, curRx, curTx);
+        const after = monthlyUsed({ ...srv, vnstat_rx: offRx, vnstat_tx: offTx, vnstat_period: pkeyV }, pkey, curRx, curTx);
+        srv.used_offset = num(srv.used_offset) - (after - before);
+      }
       srv.vnstat_rx = offRx; srv.vnstat_tx = offTx; srv.vnstat_period = pkeyV; srvChanged = true;
     }
   }
@@ -2001,7 +2019,28 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
       domain_reminders: domainReminderView(domainRemindersOf(settings), nowSec),
       monitor: monitorState(settings),
       quota: computeQuota(settings, (await getServers(db)).length, nowSec),
-      servers: await (async () => { const list = await getServers(db); await syncIpGeo(db, list, nowSec, fetchFn); return list.map((srv) => ({ ...srv, ...geoView(srv), show_alive: showDays(srv) })); })(),
+      servers: await (async () => {
+        const list = await getServers(db); await syncIpGeo(db, list, nowSec, fetchFn);
+        // Current monthly used (GB, provider accounting) so the settings
+        // calibration field can show the panel value next to the quota.
+        // Two batched reads on settings load only, no per-server queries.
+        const monthly = {};
+        for (const r of ((await db.prepare("SELECT server_id, period, rx_bytes, tx_bytes FROM monthly WHERE period >= ?")
+          .bind(beijingDateStr(nowSec - 70 * 86400)).all()).results || []))
+          monthly[`${r.server_id}|${r.period}`] = { rx: num(r.rx_bytes), tx: num(r.tx_bytes) };
+        for (const r of ((await db.prepare("SELECT server_id, payload FROM state").all()).results || [])) {
+          let po = {}; try { po = JSON.parse(r.payload || "{}"); } catch { }
+          if (!po._pend_period) continue;
+          const m = monthly[`${r.server_id}|${po._pend_period}`] ||= { rx: 0, tx: 0 };
+          m.rx += num(po._pend_rx); m.tx += num(po._pend_tx);
+        }
+        return list.map((srv) => {
+          const pkey = periodKey(srv, nowSec);
+          const m = monthly[`${srv.id}|${pkey}`] || { rx: 0, tx: 0 };
+          const usedGb = Math.round(monthlyUsed(srv, pkey, m.rx, m.tx) / GIB * 100) / 100;
+          return { ...srv, ...geoView(srv), show_alive: showDays(srv), monthly_used_gb: usedGb };
+        });
+      })(),
       pairing: await (async () => { await prunePairing(db, nowSec); return ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts").all()).results || []); })(),
     });
   }
@@ -2069,6 +2108,30 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     if (error) return json({ error: "请求格式不对" }, error);
     let updated = normalizeServerInput(data, srv);
     updated.id = id; // ID cannot be renamed (history/monthly key on it)
+    // Official used-traffic calibration (settings field beside the quota,
+    // empty = no change, 0 = clear). Aligns this period's monthly used to
+    // the provider number; accumulation continues from there.
+    if (data.official_used_gb !== undefined && data.official_used_gb !== null && data.official_used_gb !== "") {
+      const official = Number(data.official_used_gb);
+      if (!Number.isFinite(official) || official < 0)
+        return json({ error: "官方已用校准要填不小于 0 的数字（留空不改，填 0 清除校准）" }, 400);
+      if (official === 0) {
+        updated.used_offset = 0; updated.used_offset_period = "";
+      } else {
+        const pkey = periodKey(updated, nowSec);
+        const m = await db.prepare("SELECT rx_bytes, tx_bytes FROM monthly WHERE server_id = ? AND period = ?")
+          .bind(id, pkey).first();
+        let pendRx = 0, pendTx = 0;
+        const st = await db.prepare("SELECT payload FROM state WHERE server_id = ?").bind(id).first();
+        try {
+          const po = JSON.parse(st?.payload || "{}");
+          if (po._pend_period === pkey) { pendRx = num(po._pend_rx); pendTx = num(po._pend_tx); }
+        } catch { }
+        updated.used_offset = officialCalibrationOffset(updated, pkey,
+          num(m?.rx_bytes) + pendRx, num(m?.tx_bytes) + pendTx, official);
+        updated.used_offset_period = pkey;
+      }
+    }
     if (updated._online_manual_sec !== undefined) {
       const manualSec = updated._online_manual_sec;
       delete updated._online_manual_sec;

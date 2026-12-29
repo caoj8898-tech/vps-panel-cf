@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261229.1", "single VERSION constant is v20261229.1");
+    eq(VERSION, "v20261229.2", "single VERSION constant is v20261229.2");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1629,6 +1629,30 @@ async function main() {
     await req(envT, "/api/settings/servers/dd", { method: "PUT", headers: authT, body: { quota_gb: 2048 } });
     const setT2 = await req(envT, "/api/settings", { headers: authT });
     eq(setT2.json.servers.find((x) => x.id === "dd").quota_gb, 2048, "settings save does not double-convert quota");
+    // official used calibration beside quota, empty by default
+    ok(SETTINGS_HTML.includes("官方已用校准 GB（留空不改）") && SETTINGS_HTML.includes("quotapair") &&
+       SETTINGS_HTML.includes('id="f_cal_') && SETTINGS_HTML.includes('value="" placeholder="如 258.50"'),
+       "calibration field beside quota, empty by default");
+    ok(!SETTINGS_HTML.includes("本周期已用起点"), "old used-offset field replaced by calibration");
+    ok(SETTINGS_HTML.indexOf("月流量上限 GB（2TB=2048）") < SETTINGS_HTML.indexOf("官方已用校准 GB"),
+       "calibration right after monthly quota");
+    ok(Math.abs(setT2.json.servers.find((x) => x.id === "dd").monthly_used_gb - 258.5) < 0.01,
+       "settings shows panel current monthly used GB");
+    const usedOf = async () => (await req(envT, "/api/state", { headers: authT })).json.servers.find((x) => x.id === "dd").monthly.used;
+    await req(envT, "/api/settings/servers/dd", { method: "PUT", headers: authT, body: { official_used_gb: 260 } });
+    eq(await usedOf(), 260 * GIB, "calibration aligns monthly used to official 260 GB");
+    await req(envT, "/api/settings/servers/dd", { method: "PUT", headers: authT, body: { quota_gb: 2048 } });
+    eq(await usedOf(), 260 * GIB, "saving with calibration empty leaves used unchanged");
+    await req(envT, "/api/settings/servers/dd", { method: "PUT", headers: authT, body: { official_used_gb: 261 } });
+    eq(await usedOf(), 261 * GIB, "re-calibration replaces delta, never stacks");
+    // vnStat baseline grows later: absorbed, calibrated total does not jump
+    await req(envT, "/api/report", { method: "POST", headers: { "X-Token": "tok-dd" },
+      body: agentPayload({ vnstat_rx: 101222534407 + 5 * GIB, vnstat_tx: 176343267342 + 5 * GIB }) });
+    eq(await usedOf(), 261 * GIB, "later vnStat baseline absorbed into calibration");
+    await req(envT, "/api/settings/servers/dd", { method: "PUT", headers: authT, body: { official_used_gb: 0 } });
+    eq(await usedOf(), 101222534407 + 176343267342 + 10 * GIB, "calibration 0 clears back to vnStat total");
+    const badCal = await req(envT, "/api/settings/servers/dd", { method: "PUT", headers: authT, body: { official_used_gb: -1 } });
+    eq(badCal.status, 400, "negative calibration rejected");
   }
 console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
