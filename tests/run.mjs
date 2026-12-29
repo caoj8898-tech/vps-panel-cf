@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261229.8", "single VERSION constant is v20261229.8");
+    eq(VERSION, "v20261229.9", "single VERSION constant is v20261229.9");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1721,6 +1721,84 @@ async function main() {
        SETTINGS_HTML.includes("grid-template-columns:repeat(12,1fr)") &&
        SETTINGS_HTML.includes(".srvswitches{display:grid;grid-template-columns:1fr 1fr"),
        "desktop 12-column field grid and two-column switch cards");
+  }
+
+  // --- home 按种类 grouping + editable labels + IPv4/IPv6/双栈 badge ---
+  {
+    ok(DASHBOARD_HTML.includes('class="viewseg"') && DASHBOARD_HTML.includes("手动顺序") &&
+       DASHBOARD_HTML.includes("按种类") && DASHBOARD_HTML.includes("home_view_mode") &&
+       DASHBOARD_HTML.includes('class="grouphead"') && DASHBOARD_HTML.includes("group_labels"),
+       "home manual/kind segmented switch + group heads + labels from state");
+    ok(DASHBOARD_HTML.includes(".ipbadge.v4") && DASHBOARD_HTML.includes(".ipbadge.v6") &&
+       DASHBOARD_HTML.includes(".ipbadge.dual") && DASHBOARD_HTML.includes("双栈"),
+       "ip badge v4/v6/dual styles");
+    ok(DASHBOARD_HTML.includes("minmax(min(330px, 100%), 1fr)"),
+       "grid wraps and never overflows narrow phones");
+    ok(SETTINGS_HTML.includes('id="s_gl_oracle"') && SETTINGS_HTML.includes('id="s_gl_aws"') &&
+       SETTINGS_HTML.includes('id="s_gl_vps"') && SETTINGS_HTML.includes("首页分组名"),
+       "settings appearance editable group labels");
+    ok(AGENT_SH.includes("ip_family()") && AGENT_SH.includes('ip4addr=$(ip_family 4)') &&
+       AGENT_SH.includes('ip6addr=$(ip_family 6)') && AGENT_SH.includes('"ip4":"%s","ip6":"%s"'),
+       "agent reports ip4/ip6 separately");
+    // execute kind + badge logic from the shipped dashboard
+    const mKind = DASHBOARD_HTML.match(/function serverKind\(s\) \{[\s\S]*?\n\}\nfunction setHomeViewMode/);
+    const mBadge = DASHBOARD_HTML.match(/function ipBadgeHtml\(s\) \{[\s\S]*?\n\}\nfunction render/);
+    ok(!!mKind && !!mBadge, "serverKind/ipBadgeHtml logic found");
+    if (mKind && mBadge) {
+      const fns = new Function("esc",
+        mKind[0].replace(/\nfunction setHomeViewMode$/, "") + "\n" +
+        mBadge[0].replace(/\nfunction render$/, "") +
+        ";return { serverKind, ipBadgeHtml };")((x) => String(x));
+      eq(fns.serverKind({ server_type: "oracle", name: "x" }), "oracle", "kind oracle by type");
+      eq(fns.serverKind({ server_type: "vps", provider: "Amazon AWS", name: "日本" }), "aws", "kind aws by provider");
+      eq(fns.serverKind({ server_type: "vps", name: "AWS 韩国" }), "aws", "kind aws by name");
+      eq(fns.serverKind({ server_type: "vps", provider: "DediRock", name: "" }), "vps", "kind plain vps");
+      eq(fns.serverKind({ server_type: "vps", name: "clawserver" }), "vps", "kind aws substring inside word is not aws");
+      ok(fns.ipBadgeHtml({ ip4: "203.0.113.7", ip6: "" }).includes("ipbadge v4"), "badge ipv4 only");
+      ok(fns.ipBadgeHtml({ ip4: "", ip6: "2001:db8::7" }).includes("ipbadge v6"), "badge ipv6 only shows v6");
+      const dual = fns.ipBadgeHtml({ ip4: "203.0.113.7", ip6: "2001:db8::7" });
+      ok(dual.includes("ipbadge dual") && dual.includes("双栈") && dual.includes("203.0.113.7"), "badge dual shows v4 + 双栈");
+      ok(fns.ipBadgeHtml({ ip: "2001:db8::9" }).includes("ipbadge v6"), "badge legacy ip shape v6");
+      eq(fns.ipBadgeHtml({}), "", "badge empty when no ip");
+    }
+    // end-to-end: labels default -> edit -> state/settings -> clear restores default;
+    // dual-stack report -> state ip4/ip6; v6-only report clears ip4
+    const envG = makeEnv(); const { auth: authG } = await setupAdmin(envG, "Group!Pass1");
+    const st0 = await req(envG, "/api/state", { headers: authG });
+    eq(st0.json.group_labels.oracle, "甲骨文 Oracle", "group label default oracle");
+    eq(st0.json.group_labels.aws, "AWS", "group label default aws");
+    eq(st0.json.group_labels.vps, "普通 VPS", "group label default vps");
+    const save = await req(envG, "/api/settings/appearance", { method: "POST", headers: authG,
+      body: { group_labels: { oracle: "甲骨文机", aws: "亚马逊", vps: "其他" } } });
+    eq(save.json.group_labels.oracle, "甲骨文机", "group label saved oracle");
+    const st1 = await req(envG, "/api/state", { headers: authG });
+    eq(st1.json.group_labels.aws, "亚马逊", "state carries edited group labels");
+    const setG = await req(envG, "/api/settings", { headers: authG });
+    eq(setG.json.group_labels.vps, "其他", "settings carries edited group labels");
+    const clear = await req(envG, "/api/settings/appearance", { method: "POST", headers: authG,
+      body: { group_labels: { oracle: "", aws: "  ", vps: "" } } });
+    eq(clear.json.group_labels.oracle, "甲骨文 Oracle", "clearing group label restores default");
+    eq(clear.json.group_labels.vps, "普通 VPS", "clearing vps label restores default");
+    await req(envG, "/api/settings/servers", { method: "POST", headers: authG,
+      body: { id: "dual1", name: "双栈机", quota_gb: 2048, reset_day: 1 } });
+    const setG2 = await req(envG, "/api/settings", { headers: authG });
+    const tokG = setG2.json.servers.find((x) => x.id === "dual1").token;
+    await req(envG, "/api/report", { method: "POST", headers: { "X-Token": tokG },
+      body: agentPayload({ ip: "203.0.113.7", ip4: "203.0.113.7", ip6: "2001:db8::7" }) });
+    let srvG = (await req(envG, "/api/state", { headers: authG })).json.servers.find((x) => x.id === "dual1");
+    eq(srvG.ip4, "203.0.113.7", "state ip4 from dual report");
+    eq(srvG.ip6, "2001:db8::7", "state ip6 from dual report");
+    eq(srvG.ip, "203.0.113.7", "state display ip prefers v4");
+    await req(envG, "/api/report", { method: "POST", headers: { "X-Token": tokG }, now: T0 + 60,
+      body: agentPayload({ ip: "2001:db8::7", ip4: "", ip6: "2001:db8::7", rx_total: 1001000000, tx_total: 2001000000 }) });
+    srvG = (await req(envG, "/api/state", { headers: authG, now: T0 + 60 })).json.servers.find((x) => x.id === "dual1");
+    eq(srvG.ip4, "", "v6-only report clears ip4");
+    eq(srvG.ip, "2001:db8::7", "v6-only display ip is v6");
+    // old agent (no ip4/ip6 fields) must not wipe known addresses
+    await req(envG, "/api/report", { method: "POST", headers: { "X-Token": tokG }, now: T0 + 120,
+      body: agentPayload({ ip: "2001:db8::7", rx_total: 1002000000, tx_total: 2002000000 }) });
+    srvG = (await req(envG, "/api/state", { headers: authG, now: T0 + 120 })).json.servers.find((x) => x.id === "dual1");
+    eq(srvG.ip6, "2001:db8::7", "old agent report keeps known ip6");
   }
 console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

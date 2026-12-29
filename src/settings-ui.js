@@ -196,10 +196,13 @@ button:disabled{background:#e9e9ea;color:#a7b0ba;cursor:not-allowed}
 
 <div class="card"><h2>外观</h2><div class="grid">
 <div><label>面板标题</label><input id="s_title"></div>
+<div><label>首页分组名 · 甲骨文组</label><input id="s_gl_oracle" maxlength="32" placeholder="甲骨文 Oracle"></div>
+<div><label>首页分组名 · AWS 组</label><input id="s_gl_aws" maxlength="32" placeholder="AWS"></div>
+<div><label>首页分组名 · 普通组</label><input id="s_gl_vps" maxlength="32" placeholder="普通 VPS"></div>
 <div class="swrow"><span>深色模式</span><span class="swstate" id="st_theme_dark">关闭</span><label class="switch"><input type="checkbox" id="theme_dark" onchange="window.__setManualTheme&&window.__setManualTheme(this.checked?\'dark\':\'light\')"><span class="track"></span><span class="knob"></span></label></div><small>手动切换只是临时的，到了早上 7 点 / 晚上 6 点会自动按时间切换。</small><div><label>背景颜色（如 #eef1f4）</label><input id="s_bg" type="color" oninput="previewBg(this.value)"></div></div>
 <button onclick="saveAppearance()">保存外观</button>
 <div class="msg" id="appearance_msg"></div>
-<small>选颜色时本页立刻预览，保存后白天（北京时间 07:00-18:00）首页/详情/对比都用这个背景；夜间 18:00-07:00 自动整页深色，不用手动切。</small></div>
+<small>首页点「按种类」时按这三个分组名显示（甲骨文 / AWS / 其他服务器自动归组），清空保存恢复默认名。选颜色时本页立刻预览，保存后白天（北京时间 07:00-18:00）首页/详情/对比都用这个背景；夜间 18:00-07:00 自动整页深色，不用手动切。</small></div>
 
 <div class="card"><h2>告警推送</h2>
 <div class="swrow"><span>开启告警</span><span class="swstate" id="st_a_enabled">开启</span><label class="switch"><input type="checkbox" id="a_enabled" checked onchange="toggleAlerts(this)"><span class="track"></span><span class="knob"></span></label></div>
@@ -340,6 +343,7 @@ function sw(id,on,extra){return '<span class="swstate" id="st_'+id+'">'+(on?"开
 async function load(){
  DATA=await api("/api/settings");
  document.getElementById("s_title").value=DATA.site_title||"";
+ var gl=DATA.group_labels||{};document.getElementById("s_gl_oracle").value=gl.oracle||"";document.getElementById("s_gl_aws").value=gl.aws||"";document.getElementById("s_gl_vps").value=gl.vps||"";
  document.getElementById("s_bg").value=/^#[0-9a-fA-F]{6}$/.test(DATA.bg_color||"")?DATA.bg_color:"#eef1f4";
  document.getElementById("p_user").value=DATA.dashboard_user||"admin";
  var a=DATA.alerts||{};
@@ -620,7 +624,7 @@ async function saveAlerts(){try{await post("/api/settings/alerts",{enabled:c("a_
 async function testAlerts(){try{msg("正在发送测试推送…");var d=await post("/api/settings/alerts/test",{});if(d.error)throw new Error(d.error);load();msg("测试推送已发送："+(d.channels.join("、")||"没有配置任何通道"));}catch(e){msg("测试推送失败："+e.message,1);}}
 function effBg(c){var m=/^#([0-9a-fA-F]{6})$/.exec(c||"");if(!m)return"#eef1f4";var n=parseInt(m[1],16);function lin(x){x/=255;return x<=0.03928?x/12.92:Math.pow((x+0.055)/1.055,2.4);}var lum=0.2126*lin(n>>16&255)+0.7152*lin(n>>8&255)+0.0722*lin(n&255);return lum>0.3?c:"#eef1f4";}
 function previewBg(c){if(document.documentElement.getAttribute("data-theme")!=="dark")document.body.style.background=effBg(c);}
-async function saveAppearance(){try{await post("/api/settings/appearance",{site_title:v("s_title"),bg_color:v("s_bg")});if(document.documentElement.getAttribute("data-theme")!=="dark")document.body.style.background=effBg(v("s_bg"));document.documentElement.style.setProperty("--panel-bg",effBg(v("s_bg")));document.getElementById("s_bg").value=effBg(v("s_bg"));var m=document.getElementById("appearance_msg");if(m){m.textContent="外观已保存，背景已生效";m.className="msg";}msg("外观已保存，背景已生效");}catch(e){var m2=document.getElementById("appearance_msg");if(m2){m2.textContent="保存失败："+e.message;m2.className="msg err";}msg(e.message,1);}}
+async function saveAppearance(){try{await post("/api/settings/appearance",{site_title:v("s_title"),bg_color:v("s_bg"),group_labels:{oracle:v("s_gl_oracle"),aws:v("s_gl_aws"),vps:v("s_gl_vps")}}).then(function(d){if(d&&d.group_labels){document.getElementById("s_gl_oracle").value=d.group_labels.oracle;document.getElementById("s_gl_aws").value=d.group_labels.aws;document.getElementById("s_gl_vps").value=d.group_labels.vps;}});if(document.documentElement.getAttribute("data-theme")!=="dark")document.body.style.background=effBg(v("s_bg"));document.documentElement.style.setProperty("--panel-bg",effBg(v("s_bg")));document.getElementById("s_bg").value=effBg(v("s_bg"));var m=document.getElementById("appearance_msg");if(m){m.textContent="外观已保存，背景已生效";m.className="msg";}msg("外观已保存，背景已生效");}catch(e){var m2=document.getElementById("appearance_msg");if(m2){m2.textContent="保存失败："+e.message;m2.className="msg err";}msg(e.message,1);}}
 async function savePassword(){try{await post("/api/settings/password",{username:v("p_user"),current_password:v("p_cur"),new_password:v("p_new")});msg("登录账号已修改，下次登录用新密码");}catch(e){msg(e.message,1);}}
 async function exportBackup(){
  try{

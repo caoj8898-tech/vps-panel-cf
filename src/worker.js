@@ -89,6 +89,19 @@ export function siteTitle(settings) {
 }
 // Home-screen app name is exactly the site title (no extra "cf" suffix).
 function appName(settings) { return siteTitle(settings); }
+// Home "按种类" group headings, editable in settings 外观; empty = default.
+export const DEFAULT_GROUP_LABELS = { oracle: "甲骨文 Oracle", aws: "AWS", vps: "普通 VPS" };
+export function groupLabelsOf(settings) {
+  let raw = {};
+  try { raw = JSON.parse(settings?.group_labels || "{}") || {}; } catch { raw = {}; }
+  if (typeof raw !== "object" || Array.isArray(raw)) raw = {};
+  const out = {};
+  for (const k of Object.keys(DEFAULT_GROUP_LABELS)) {
+    const v = String(raw[k] ?? "").replace(/\s+/g, " ").trim().slice(0, 32);
+    out[k] = v || DEFAULT_GROUP_LABELS[k];
+  }
+  return out;
+}
 export function cleanSysinfo(v) {
   const s = String(v || "").trim().slice(0, 32);
   if (s === "独立服务器") return s;
@@ -706,6 +719,16 @@ export function serverDisplayName(srv) {
 }
 export function serverView(srv, st, monthly, sla, nowSec, idx, latestSha = "") {
   const p = st?.payloadObj || {};
+  // IPv4/IPv6 identification: new agents report ip4/ip6 separately (empty =
+  // none); older agents only report one ip, classified by its shape.
+  let ip4 = cleanIp(p.ip4 || srv.last_ip4 || "");
+  let ip6 = cleanIp(p.ip6 || srv.last_ip6 || "");
+  if (ip4.includes(":")) ip4 = "";
+  if (ip6 && !ip6.includes(":")) ip6 = "";
+  if (!ip4 && !ip6) {
+    const legacy = cleanIp(p.ip || srv.last_ip || "");
+    if (legacy.includes(":")) ip6 = legacy; else ip4 = legacy;
+  }
   const lastTs = num(st?.last_ts);
   const pkey = periodKey(srv, nowSec);
   const m = monthly?.[`${srv.id}|${pkey}`] || { rx: 0, tx: 0 };
@@ -731,7 +754,7 @@ export function serverView(srv, st, monthly, sla, nowSec, idx, latestSha = "") {
       reset_day: Math.trunc(num(srv.reset_day, 1)) || 1, days_left: daysLeft, period_tz: periodTz(srv),
     },
     sla_pct: sla.pct, sla_blocks: sla.blocks,
-    ip: p.ip || srv.last_ip || "",
+    ip: ip4 || ip6 || p.ip || srv.last_ip || "", ip4, ip6,
     expire_date: srv.expire_date || "",
     // Oracle has no expiry: always 无限期, never an expiry countdown.
     expire_days: isOracleType(srv) ? null : expireDays(srv, nowSec),
@@ -811,7 +834,7 @@ async function statePayload(db, settings, nowSec, fetchFn = fetch) {
   if (monitor.paused) for (const v of views) { v.online = false; v.paused = true; }
   const events = ((await db.prepare("SELECT ts, server_id, kind, text FROM events ORDER BY ts DESC, id DESC LIMIT 30").all()).results || []);
   const pairing = monitor.paused ? [] : ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts LIMIT 50").all()).results || []);
-  return { servers: views, events, pairing, quota, monitor, domain_reminder_enabled: domainRemindersOf(settings).enabled };
+  return { servers: views, events, pairing, quota, monitor, domain_reminder_enabled: domainRemindersOf(settings).enabled, group_labels: groupLabelsOf(settings) };
 }
 
 // ---------- history / compare ----------
@@ -1093,6 +1116,13 @@ export async function handleReport(db, settings, srv, payload, nowSec, fetchFn =
       srv.vnstat_rx = offRx; srv.vnstat_tx = offTx; srv.vnstat_period = pkeyV; srvChanged = true;
     }
   }
+  for (const [field, key] of [["ip4", "last_ip4"], ["ip6", "last_ip6"]]) {
+    if (payload[field] === undefined) continue; // old agent: keep unknown
+    let v = cleanIp(payload[field]);
+    if (field === "ip4" && v.includes(":")) v = "";
+    if (field === "ip6" && v && !v.includes(":")) v = "";
+    if (v !== (srv[key] || "")) { srv[key] = v; srvChanged = true; }
+  }
   const ip = String(payload.ip || "").trim();
   let ipMsg = "";
   if (ip && ip !== (srv.last_ip || "")) {
@@ -1356,7 +1386,7 @@ async function exportData(db, settings, opts, nowSec) {
     settings: {
       dashboard_user: settings.dashboard_user || "admin",
       dashboard_password: settings.dashboard_password || "",
-      site_title: siteTitle(settings), bg_color: settings.bg_color || "",
+      site_title: siteTitle(settings), group_labels: groupLabelsOf(settings), bg_color: settings.bg_color || "",
       alerts: alertsOf(settings),
       quota_mode: normalizeQuotaSettings(settings).mode,
       quota_count_mode: normalizeQuotaSettings(settings).count_mode,
@@ -1439,6 +1469,7 @@ export async function importData(db, data, nowSec) {
         id, name: String(raw.name ?? ""), token: String(raw.token || "") || randToken(),
         flag: "", country: "", tags: [], quota_gb: 0, reset_day: 1, net_mode: "tx",
         expire_date: "", last_ip: String(raw.last_ip || "").slice(0, 64),
+        last_ip4: cleanIp(raw.last_ip4 || ""), last_ip6: cleanIp(raw.last_ip6 || ""),
         period_tz: "local", show_alive: false, created_manual: "",
         throttle: { enabled: false, pct: 80, mbps: 5 }, cutoff: { enabled: false, pct: 95 },
       };
@@ -1465,6 +1496,8 @@ export async function importData(db, data, nowSec) {
     const setS = (k, v) => prep("INSERT INTO settings (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", k, String(v));
     if (settingsIn.site_title !== undefined && settingsIn.site_title !== "") setS("site_title", settingsIn.site_title);
     if (settingsIn.bg_color) setS("bg_color", settingsIn.bg_color);
+    if (settingsIn.group_labels && typeof settingsIn.group_labels === "object" && !Array.isArray(settingsIn.group_labels))
+      setS("group_labels", JSON.stringify(groupLabelsOf({ group_labels: JSON.stringify(settingsIn.group_labels) })));
     const qIn = normalizeQuotaSettings(settingsIn);
     if (settingsIn.quota_mode !== undefined) setS("quota_mode", qIn.mode);
     if (settingsIn.quota_count_mode !== undefined) setS("quota_count_mode", qIn.count_mode);
@@ -2012,6 +2045,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
   if (path === "/api/settings" && method === "GET") {
     return json({
       site_title: siteTitle(settings),
+      group_labels: groupLabelsOf(settings),
       bg_color: lightBgColor(settings.bg_color),
       dashboard_user: settings.dashboard_user || "admin",
       alerts: alertsOf(settings),
@@ -2249,6 +2283,13 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     if (data.bg_color !== undefined) {
       if (!validColor(data.bg_color)) return json({ error: "背景颜色格式不对，要像 #eef1f4" }, 400);
       await setSetting(db, "bg_color", lightBgColor(data.bg_color));
+    }
+    if (data.group_labels !== undefined) {
+      if (!data.group_labels || typeof data.group_labels !== "object" || Array.isArray(data.group_labels))
+        return json({ error: "分组名格式不对" }, 400);
+      const labels = groupLabelsOf({ group_labels: JSON.stringify(data.group_labels) });
+      await setSetting(db, "group_labels", JSON.stringify(labels));
+      return json({ ok: true, group_labels: labels });
     }
     return json({ ok: true });
   }
