@@ -40,12 +40,12 @@ a{color:#2563eb;text-decoration:none}.backbtn{font-size:20px;font-weight:400;pad
 .srv{border:1px solid #e3eaf0;border-radius:12px;padding:12px;margin:10px 0}
 .srv summary{cursor:pointer;font-weight:700}
 @media(max-width:1023px){
-.srvform .grid{grid-template-columns:repeat(6,1fr);gap:2px 10px}
+.srvform .grid{grid-template-columns:repeat(6,minmax(0,1fr));gap:2px 10px}
 .srvform .grid>div{display:flex;flex-direction:column;justify-content:flex-end;min-width:0}
 .srvform .m2{grid-column:span 2}.srvform .m3{grid-column:span 3}.srvform .m4{grid-column:span 4}.srvform .m6{grid-column:span 6}
 .srvform label{margin:8px 0 4px;line-height:1.35}
-.srvform input,.srvform select{min-width:0;padding:9px 8px}
-.srvform input[type=date]{font-size:14.5px;padding:9px 6px}
+.srvform input,.srvform select{min-width:0;max-width:100%;padding:9px 8px}
+.srvform input[type=date]{font-size:14.5px;padding:9px 6px;-webkit-appearance:none;appearance:none;min-height:41px;text-align:center}
 .srvform .quotapair{gap:0 10px}
 .srvgroup{display:flex;align-items:center;gap:12px;grid-column:1/-1;color:#2563eb;font-size:13px;font-weight:700;margin:14px 0 2px}
 .srvform .grid>.srvgroup{flex-direction:row;justify-content:flex-start}
