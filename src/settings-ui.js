@@ -45,7 +45,7 @@ a{color:#2563eb;text-decoration:none}.backbtn{font-size:20px;font-weight:400;pad
 .srvform .m2{grid-column:span 2}.srvform .m3{grid-column:span 3}.srvform .m4{grid-column:span 4}.srvform .m6{grid-column:span 6}
 .srvform label{margin:8px 0 4px;line-height:1.35}
 .srvform input,.srvform select{min-width:0;max-width:100%;padding:9px 8px}
-.srvform input[type=date]{font-size:14.5px;padding:9px 6px;-webkit-appearance:none;appearance:none;min-height:41px;text-align:center}
+.srvform .datebtn{font-size:14.5px;padding:9px 6px;min-height:41px}
 .srvform .quotapair{gap:0 10px}
 .srvgroup{display:flex;align-items:center;gap:12px;grid-column:1/-1;color:#2563eb;font-size:13px;font-weight:700;margin:14px 0 2px}
 .srvform .grid>.srvgroup{flex-direction:row;justify-content:flex-start}
@@ -94,11 +94,40 @@ input[type=range]:disabled{opacity:.55}
 .domhead b{font-size:15px;word-break:break-all}
 .dommeta{font-size:12.5px;color:#8a97a5;line-height:1.55;margin-top:5px}
 .domdates{display:flex;align-items:center;gap:6px;margin-top:7px}
-.domdates input[type=date]{flex:1;min-width:0;padding:7px 6px;font-size:13.5px}
+.domdates .datebtn{flex:1;min-width:0;padding:7px 6px;font-size:13.5px;min-height:36px}
 .domdates span{color:#8a97a5;flex:none}
 .domdates label{margin:0;flex:none;font-size:12.5px}
 .domrow>button{margin-top:8px;padding:7px 13px;font-size:13.5px}
 button:disabled{background:#e9e9ea;color:#a7b0ba;cursor:not-allowed}
+.datebtn{width:100%;margin:0;background:#fff;color:#2b3440;border:1px solid #d5dae0;border-radius:9px;padding:9px;font-size:15px;text-align:center;min-height:41px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.datebtn.empty{color:#a7b0ba}
+.datewrap{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:130;align-items:flex-end;justify-content:center}
+.datewrap.show{display:flex}
+.datesheet{background:#fff;color:#2b3440;width:100%;max-width:520px;border-radius:20px 20px 0 0;padding:10px 18px calc(16px + env(safe-area-inset-bottom));box-shadow:0 -8px 36px rgba(0,0,0,.28);max-height:92vh;overflow:auto}
+.datehandle{width:42px;height:5px;border-radius:999px;background:#c7c7cc;margin:2px auto 12px;touch-action:none}
+.datehead{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.datehead h3{margin:0;font-size:17px}
+.datecancel{margin:0;padding:6px 2px;background:transparent;color:#2563eb;font-size:15px}
+.datesub{color:#8a97a5;font-size:12.5px;line-height:1.55;margin:6px 0 10px}
+.datemonthrow{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.datemonth{margin:0;padding:6px 2px;background:transparent;color:inherit;font-size:20px;font-weight:700}
+.datemonth:after{content:" ›";color:#2563eb;font-weight:400}
+.datenav{display:flex;gap:4px}
+.datenav button{margin:0;width:40px;height:40px;padding:0;background:transparent;color:#2563eb;font-size:30px;line-height:1}
+.datejump{display:none;gap:10px;margin:8px 0 4px}
+.datejump.show{display:flex}
+.datejump select{flex:1}
+.dateweek,.dategrid{display:grid;grid-template-columns:repeat(7,1fr)}
+.dateweek span{text-align:center;color:#8a97a5;font-size:12.5px;padding:8px 0 4px}
+.dateday{margin:2px;padding:0;height:44px;background:transparent;color:inherit;border-radius:50%;font-size:16px}
+.dateday.today{box-shadow:inset 0 0 0 2px #2563eb;color:#2563eb;font-weight:700}
+.dateday.sel{background:#2563eb;color:#fff;font-weight:700}
+.dateday.sel.today{box-shadow:inset 0 0 0 2px #2563eb}
+.datefoot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px}
+.datefoot button{margin:0}
+.datefoot small{text-align:right;line-height:1.5}
+@media(min-width:1024px){.datewrap{align-items:center;padding:20px}.datesheet{border-radius:20px;max-width:460px;padding:18px}.datehandle{display:none}}
+
 .modalwrap{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:120;align-items:center;justify-content:center;padding:20px}
 .modalwrap.show{display:flex}
 .modal{background:#fff;color:#2b3440;border-radius:16px;padding:20px 18px;max-width:360px;width:100%;text-align:center;box-shadow:0 12px 36px rgba(0,0,0,.3)}
@@ -124,7 +153,7 @@ button:disabled{background:#e9e9ea;color:#a7b0ba;cursor:not-allowed}
 <div><label>计费方式</label><select id="n_mode"><option value="tx">仅出站 (Tx)</option><option value="rx">仅入站 (Rx)</option><option value="both">双向</option><option value="max">双向取大</option></select></div>
 <div><label>每月重置日（1-28）</label><input id="n_reset" type="number" min="1" max="28" value="1"></div>
 <div><label>重置时区</label><select id="n_tz"><option value="local">北京时间</option><option value="utc">UTC</option></select></div>
-<div><label>到期日（可空）</label><input id="n_expire" type="date"></div>
+<div><label>到期日（可空）</label><input type="hidden" id="n_expire" value=""><button type="button" class="datebtn empty" data-date-for="n_expire" data-date-title="到期日" aria-label="到期日" onclick="openDatePicker(this)">未设置</button></div>
 </div><button onclick="createServer()">新建服务器</button></details>
 <div id="install_card" style="display:none;border:1px solid #bcd3f5;background:#f2f7ff;border-radius:12px;padding:14px;margin:12px 0">
 <h2 id="install_title">安装 Agent</h2>
@@ -204,11 +233,22 @@ button:disabled{background:#e9e9ea;color:#a7b0ba;cursor:not-allowed}
 <div id="domain_list"></div>
 <div class="domrow"><b style="font-size:14px">手动添加域名</b>
 <div style="margin-top:7px"><input id="nd_domain" placeholder="域名 example.com" autocapitalize="none"></div>
-<div class="domdates"><input id="nd_start" type="date" aria-label="开始时间"><span>～</span><input id="nd_expiry" type="date" aria-label="到期时间"></div>
+<div class="domdates"><input type="hidden" id="nd_start" value=""><button type="button" class="datebtn empty" data-date-for="nd_start" data-date-title="开始时间" aria-label="开始时间" onclick="openDatePicker(this)">未设置</button><span>～</span><input type="hidden" id="nd_expiry" value=""><button type="button" class="datebtn empty" data-date-for="nd_expiry" data-date-title="到期时间" aria-label="到期时间" onclick="openDatePicker(this)">未设置</button></div>
 <button onclick="addDomain()">＋ 添加域名</button></div>
 <small>系统按开始～到期自动算有效期年限，每周期到期前提前所填月数开始提醒（北京时间上午 9 点后发）；没点「今年已激活」时，1 个月、7 天、到期当天再各提醒一轮。Telegram 和方糖同时发、没有先后顺序，每轮每通道连发 3 个成功天数，没发成功不算、第二天继续；方糖当天免费额度用完就顺延到第二天，直到成功连发满 3 天。</small></div>
 <div class="modalwrap" id="domain_modal"><div class="modal"><h3 id="dm_title"></h3><p id="dm_text"></p>
 <div class="mbtns"><button class="ghost" onclick="closeDomainModal(false)">取消</button><button id="dm_ok" onclick="closeDomainModal(true)"></button></div></div></div>
+
+<div class="datewrap" id="date_wrap" onclick="if(event.target===this)closeDatePicker()"><div class="datesheet" id="date_sheet" role="dialog" aria-modal="true" aria-labelledby="date_title">
+<div class="datehandle" id="date_handle"></div>
+<div class="datehead"><h3 id="date_title">选择日期</h3><button type="button" class="datecancel" onclick="closeDatePicker()">取消</button></div>
+<div class="datesub">点具体某一天才填入；点空白处、下滑或取消，都不填。</div>
+<div class="datemonthrow"><button type="button" class="datemonth" id="date_month" onclick="toggleDateJump()" aria-label="快速跳到年和月"></button><span class="datenav"><button type="button" onclick="moveDateMonth(-1)" aria-label="上个月">‹</button><button type="button" onclick="moveDateMonth(1)" aria-label="下个月">›</button></span></div>
+<div class="datejump" id="date_jump"><select id="date_year" aria-label="年" onchange="jumpDate()"></select><select id="date_month_sel" aria-label="月" onchange="jumpDate()"><option value="0">1月</option><option value="1">2月</option><option value="2">3月</option><option value="3">4月</option><option value="4">5月</option><option value="5">6月</option><option value="6">7月</option><option value="7">8月</option><option value="8">9月</option><option value="9">10月</option><option value="10">11月</option><option value="11">12月</option></select></div>
+<div class="dateweek"><span>周一</span><span>周二</span><span>周三</span><span>周四</span><span>周五</span><span>周六</span><span>周日</span></div>
+<div class="dategrid" id="date_grid"></div>
+<div class="datefoot"><button type="button" class="ghost" id="date_clear" onclick="clearDatePick()">清空</button><small id="date_hint"></small></div>
+</div></div>
 <div class="version-footer" style="text-align:center;color:#8a97a5;font-size:12px;padding:4px 0 10px">Vps Panel CF __VERSION__</div>
 </div>
 <script>
@@ -222,6 +262,75 @@ function msg(t,err){var m=document.getElementById("msg");m.textContent=t;m.class
  if(toast&&t){toast.textContent=(err?"✕ ":"✓ ")+t;toast.className="show"+(err?" err":"");
   clearTimeout(toastTimer);toastTimer=setTimeout(function(){toast.className="";},err?5000:3200);}}
 function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}
+
+// Custom date picker for every settings date field. iOS native date inputs
+// pre-fill today when an empty field is opened and dismissed, so dates are
+// buttons over a hidden ISO value: only tapping a concrete day writes it.
+// Cancel / backdrop / swipe-down / Esc leave the value untouched.
+function parseYmd(val){var m=/^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(String(val||""));if(!m)return null;var y=+m[1],mo=+m[2]-1,d=+m[3];var dt=new Date(Date.UTC(y,mo,d));if(dt.getUTCFullYear()!==y||dt.getUTCMonth()!==mo||dt.getUTCDate()!==d)return null;return{y:y,m:mo,d:d};}
+function fmtYmd(y,m,d){function p2(n){return String(n).padStart(2,"0");}return y+"-"+p2(m+1)+"-"+p2(d);}
+function dateLabel(val){var p=parseYmd(val);return p?p.y+"年"+(p.m+1)+"月"+p.d+"日":"未设置";}
+function dateField(id,title,val){var ok=parseYmd(val)?val:"";return '<input type="hidden" id="'+id+'" value="'+esc(ok)+'"><button type="button" class="datebtn'+(ok?"":" empty")+'" data-date-for="'+id+'" data-date-title="'+esc(title)+'" aria-label="'+esc(title)+'" onclick="openDatePicker(this)">'+esc(dateLabel(ok))+"</button>";}
+function syncDateBtn(id){var inp=document.getElementById(id),btn=document.querySelector('[data-date-for="'+id+'"]');if(!inp||!btn)return;var ok=parseYmd(inp.value)?inp.value:"";inp.value=ok;btn.textContent=dateLabel(ok);btn.classList.toggle("empty",!ok);}
+function setDateValue(id,val){var inp=document.getElementById(id);if(!inp)return;inp.value=parseYmd(val)?val:"";syncDateBtn(id);}
+function bjToday(){var d=new Date(Date.now()+8*3600*1000);return{y:d.getUTCFullYear(),m:d.getUTCMonth(),d:d.getUTCDate()};}
+var datePick={id:"",year:0,month:0,selected:""};
+function openDatePicker(btn){
+ var id=btn.getAttribute("data-date-for"),inp=document.getElementById(id);if(!inp)return;
+ var cur=parseYmd(inp.value),today=bjToday();
+ datePick={id:id,year:cur?cur.y:today.y,month:cur?cur.m:today.m,selected:cur?inp.value:""};
+ document.getElementById("date_title").textContent=btn.getAttribute("data-date-title")||"选择日期";
+ document.getElementById("date_jump").className="datejump";
+ renderDatePicker();
+ document.getElementById("date_wrap").className="datewrap show";
+ document.body.style.overflow="hidden";
+}
+function closeDatePicker(){
+ document.getElementById("date_wrap").className="datewrap";
+ document.body.style.overflow="";
+ datePick.id="";
+}
+function renderDatePicker(){
+ var y=datePick.year,m=datePick.month,today=bjToday(),todayVal=fmtYmd(today.y,today.m,today.d);
+ document.getElementById("date_month").textContent=y+"年"+(m+1)+"月";
+ var yearSel=document.getElementById("date_year"),lo=Math.min(1990,y),hi=Math.max(2070,y),opts="";
+ for(var yy=lo;yy<=hi;yy++)opts+='<option value="'+yy+'"'+(yy===y?" selected":"")+">"+yy+"年</option>";
+ yearSel.innerHTML=opts;
+ document.getElementById("date_month_sel").value=String(m);
+ var first=new Date(Date.UTC(y,m,1)),offset=(first.getUTCDay()+6)%7,days=new Date(Date.UTC(y,m+1,0)).getUTCDate(),html="";
+ for(var i=0;i<offset;i++)html+="<span></span>";
+ for(var d=1;d<=days;d++){
+  var val=fmtYmd(y,m,d),cls="dateday"+(val===todayVal?" today":"")+(val===datePick.selected?" sel":"");
+  html+='<button type="button" class="'+cls+'" data-date-day="'+d+'" onclick="pickDateDay('+d+')" aria-label="'+y+"年"+(m+1)+"月"+d+'日">'+d+"</button>";
+ }
+ document.getElementById("date_grid").innerHTML=html;
+ var clear=document.getElementById("date_clear");
+ clear.disabled=!datePick.selected;
+ document.getElementById("date_hint").textContent=datePick.selected?("已选 "+dateLabel(datePick.selected)+"，点新日期才更换"):"今天只蓝圈标出，不会自动填";
+}
+function moveDateMonth(delta){
+ var t=new Date(Date.UTC(datePick.year,datePick.month+delta,1));
+ datePick.year=t.getUTCFullYear();datePick.month=t.getUTCMonth();renderDatePicker();
+}
+function toggleDateJump(){
+ var j=document.getElementById("date_jump");
+ j.className=j.className.indexOf("show")>=0?"datejump":"datejump show";
+}
+function jumpDate(){
+ datePick.year=Number(document.getElementById("date_year").value);
+ datePick.month=Number(document.getElementById("date_month_sel").value);
+ renderDatePicker();
+}
+function pickDateDay(day){
+ if(!datePick.id)return;
+ setDateValue(datePick.id,fmtYmd(datePick.year,datePick.month,day));
+ closeDatePicker();
+}
+function clearDatePick(){
+ if(!datePick.id||!datePick.selected)return;
+ setDateValue(datePick.id,"");
+ closeDatePicker();
+}
 function srvDisplayName(s){var n=String((s&&s.name)||"").trim(),pr=String((s&&s.provider)||"").trim();if(!n)return pr||String((s&&s.id)||"");return pr&&n.toLowerCase().indexOf(pr.toLowerCase())<0?pr+" "+n:n;}
 function srvDisplayHtml(s){var n=String((s&&s.name)||"").trim(),pr=String((s&&s.provider)||"").trim();if(!n)return pr?'<span style="color:'+(pr==="Oracle"?"#c74634":"inherit")+'">'+esc(pr)+"</span>":esc((s&&s.id)||"");return pr&&n.toLowerCase().indexOf(pr.toLowerCase())<0?'<span style="color:'+(pr==="Oracle"?"#c74634":"inherit")+'">'+esc(pr)+"</span> "+esc(n):esc(n);}
 function srvIdSuffix(s){return String((s&&s.name)||"").trim()?"（"+esc((s&&s.id)||"")+"）":"";}
@@ -298,8 +407,8 @@ function srvForm(s){
  '<div class="c4 m2"><label>每月重置日（1-28）</label><input id="f_reset_'+s.id+'" type="number" min="1" max="28" value="'+(s.reset_day||1)+'"></div>'+
  '<div class="c4 m2"><label>重置时区</label><select id="f_tz_'+s.id+'"><option value="local"'+(s.period_tz!=="utc"?" selected":"")+'>北京时间</option><option value="utc"'+(s.period_tz==="utc"?" selected":"")+'>UTC</option></select></div>'+
  '<div class="srvgroup">日期与类型</div>'+
- '<div class="c4 m3"><label>到期日（清空=无限期）</label><input id="f_expire_'+s.id+'" type="date" value="'+esc(s.expire_date||"")+'"></div>'+
- '<div class="c4 m3"><label>手动开通日期（存活天数用，清空=自动识别）</label><input id="f_created_'+s.id+'" type="date" value="'+esc(s.created_manual||"")+'"></div>'+
+ '<div class="c4 m3"><label>到期日（清空=无限期）</label>'+dateField("f_expire_"+s.id,"到期日",s.expire_date||"")+'</div>'+
+ '<div class="c4 m3"><label>手动开通日期（存活天数用，清空=自动识别）</label>'+dateField("f_created_"+s.id,"手动开通日期",s.created_manual||"")+'</div>'+
  '<div class="c4 m3"><label>服务器类型</label><select id="f_type_'+s.id+'"><option value="auto"'+(!s.server_type||s.server_type==="auto"?" selected":"")+'>自动识别（甲骨文/普通 VPS）</option><option value="oracle"'+(s.server_type==="oracle"?" selected":"")+'>甲骨文（存活天数 · 无限期）</option><option value="vps"'+(s.server_type==="vps"?" selected":"")+'>普通 VPS（在线天数）</option></select></div>'+
  '<div class="c6 m3"><label>存活 / 在线天数（手动改，留空不改）</label><input id="f_days_'+s.id+'" type="number" min="0" step="1" placeholder="如 18，改完从这个数接着累计"></div>'+
 
@@ -442,7 +551,7 @@ function renderDomains(dr){
   return '<div class="domrow"><div class="domhead"><b>'+esc(d.domain)+'</b>'+
   '<button style="margin:0;flex:none" '+(d.can_activate?'':'disabled ')+'data-id="'+d.id+'" onclick="activateDomain(this.dataset.id)">'+(d.last_activated_at&&!d.can_activate?'今年已激活 ✓':'今年已激活')+'</button></div>'+
   '<input type="hidden" id="dm_domain_'+d.id+'" value="'+esc(d.domain)+'">'+
-  '<div class="domdates"><input id="dm_start_'+d.id+'" type="date" aria-label="开始时间" value="'+esc(d.start)+'"><span>～</span><input id="dm_expiry_'+d.id+'" type="date" aria-label="到期时间" value="'+esc(d.expiry)+'"></div>'+
+  '<div class="domdates">'+dateField("dm_start_"+d.id,"开始时间",d.start)+'<span>～</span>'+dateField("dm_expiry_"+d.id,"到期时间",d.expiry)+'</div>'+
   '<div class="dommeta">有效期 <b>'+esc(d.validity)+'</b> · 下次提醒：<b>'+esc(d.next_reminder)+'</b>'+
   (d.can_activate?'':'<br>'+esc(d.activate_from)+' 开始提醒后「今年已激活」按钮才亮')+
   (d.last_activated_text?'<br>上次点「已激活」：'+esc(d.last_activated_text)+'（北京时间）':'')+'</div>'+
@@ -478,7 +587,7 @@ async function saveDomainLead(){
 }
 async function addDomain(){
  try{await domainPost({action:"add",domain:v("nd_domain").trim(),start:v("nd_start"),expiry:v("nd_expiry")});
-  document.getElementById("nd_domain").value="";document.getElementById("nd_start").value="";document.getElementById("nd_expiry").value="";
+  document.getElementById("nd_domain").value="";setDateValue("nd_start","");setDateValue("nd_expiry","");
   msg("域名已添加");}
  catch(e){msg(e.message,1);}
 }
@@ -679,6 +788,7 @@ function swipeFinish(g,goHome){
  }catch(err){fin();}
 }
 document.addEventListener("touchstart",function(e){
+ if(document.getElementById("date_wrap").className.indexOf("show")>=0)return;
  if(swipeBusy||edgeSwipe)return;
  if(e.touches.length!==1)return;
  var t=e.touches[0];
@@ -718,6 +828,20 @@ function swipeEnd(e,cancelled){
 }
 document.addEventListener("touchend",function(e){swipeEnd(e,false);},{passive:true});
 document.addEventListener("touchcancel",function(e){swipeEnd(e,true);},{passive:true});
+
+document.addEventListener("keydown",function(ev){
+ if(ev.key==="Escape"&&document.getElementById("date_wrap").className.indexOf("show")>=0)closeDatePicker();
+});
+(function(){
+ var handle=document.getElementById("date_handle"),startY=null;
+ if(!handle)return;
+ handle.addEventListener("touchstart",function(e){if(e.touches.length===1)startY=e.touches[0].clientY;},{passive:true});
+ handle.addEventListener("touchmove",function(e){
+  if(startY==null||e.touches.length!==1)return;
+  if(e.touches[0].clientY-startY>60){startY=null;closeDatePicker();}
+ },{passive:true});
+ handle.addEventListener("touchend",function(){startY=null;},{passive:true});
+})();
 function logout(){fetch("/logout",{method:"POST"}).then(function(){location.href="/login";});}
 load().catch(function(e){msg(e.message,1);});
 </script></body></html>`;

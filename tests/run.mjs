@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261229.7", "single VERSION constant is v20261229.7");
+    eq(VERSION, "v20261229.8", "single VERSION constant is v20261229.8");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1665,7 +1665,7 @@ async function main() {
        SETTINGS_HTML.includes('class="c4 m2"><label>计费方式') &&
        SETTINGS_HTML.includes('class="c4 m3"><label>到期日') &&
        SETTINGS_HTML.includes('class="c4 m3"><label>手动开通日期') &&
-       SETTINGS_HTML.includes('.srvform input[type=date]{font-size:14.5px;padding:9px 6px;-webkit-appearance:none;appearance:none;min-height:41px;text-align:center}') &&
+       SETTINGS_HTML.includes('.srvform .datebtn{font-size:14.5px;padding:9px 6px;min-height:41px}') &&
        SETTINGS_HTML.includes('.srvform input,.srvform select{min-width:0;max-width:100%') &&
        SETTINGS_HTML.includes('class="c4 m2"><label>限速触发') &&
        SETTINGS_HTML.includes('class="srvbtns"'),
@@ -1676,6 +1676,47 @@ async function main() {
        SETTINGS_HTML.indexOf("限速与断流") < SETTINGS_HTML.indexOf("限速触发 %") &&
        SETTINGS_HTML.indexOf("srvgroup\">开关") < SETTINGS_HTML.indexOf("显示存活 / 在线天数"),
        "group headings sit before their fields, field order unchanged");
+    // custom date picker: no native date input anywhere (iOS pre-fills
+    // today on open+dismiss); empty shows 未设置, only a day tap writes.
+    ok(!SETTINGS_HTML.includes('type="date"'), "settings has no native date input");
+    ok(SETTINGS_HTML.includes('data-date-for="n_expire"') &&
+       SETTINGS_HTML.includes('data-date-for="nd_start"') &&
+       SETTINGS_HTML.includes('data-date-for="nd_expiry"') &&
+       SETTINGS_HTML.includes('dateField("f_expire_"+s.id,"到期日"') &&
+       SETTINGS_HTML.includes('dateField("f_created_"+s.id,"手动开通日期"') &&
+       SETTINGS_HTML.includes('dateField("dm_start_"+d.id,"开始时间"') &&
+       SETTINGS_HTML.includes('dateField("dm_expiry_"+d.id,"到期时间"'),
+       "every settings date field uses the custom picker");
+    ok(SETTINGS_HTML.includes('id="date_wrap"') &&
+       SETTINGS_HTML.includes("点具体某一天才填入；点空白处、下滑或取消，都不填。") &&
+       SETTINGS_HTML.includes("今天只蓝圈标出，不会自动填") &&
+       SETTINGS_HTML.includes(".dateday.today{box-shadow:inset 0 0 0 2px #2563eb") &&
+       SETTINGS_HTML.includes(".dateday.sel{background:#2563eb") &&
+       SETTINGS_HTML.includes('onclick="closeDatePicker()">取消</button>') &&
+       SETTINGS_HTML.includes("if(event.target===this)closeDatePicker()") &&
+       SETTINGS_HTML.includes('ev.key==="Escape"') &&
+       SETTINGS_HTML.includes("clear.disabled=!datePick.selected"),
+       "picker: today outline only, cancel/backdrop/Esc write nothing, clear disabled when empty");
+    {
+      const script = [...SETTINGS_HTML.matchAll(/<script>([\s\S]*?)<\/script>/g)][0][1];
+      const helpers = new Function(script.split("async function load")[0] +
+        ";return {parseYmd,fmtYmd,dateLabel,dateField};")();
+      eq(helpers.dateLabel(""), "未设置", "empty date label is 未设置");
+      eq(helpers.dateLabel("2027-09-27"), "2027年9月27日", "date label zh format");
+      eq(helpers.dateLabel("2026-02-30"), "未设置", "invalid date label falls back to 未设置");
+      eq(helpers.fmtYmd(2026, 11, 5), "2026-12-05", "fmtYmd zero-pads");
+      const emptyField = helpers.dateField("f_created_dd", "手动开通日期", "");
+      ok(emptyField.includes('type="hidden" id="f_created_dd" value=""') &&
+         emptyField.includes('class="datebtn empty"') && emptyField.includes(">未设置</button>"),
+         "empty date field: hidden empty value + 未设置 button", emptyField);
+      const filledField = helpers.dateField("f_expire_dd", "到期日", "2027-09-27");
+      ok(filledField.includes('value="2027-09-27"') && filledField.includes(">2027年9月27日</button>") &&
+         !filledField.includes("datebtn empty"),
+         "filled date field keeps ISO value + zh display", filledField);
+    }
+    ok(THEME_CSS.includes('html[data-theme="dark"] .datesheet') &&
+       THEME_CSS.includes('html[data-theme="light"] .datebtn'),
+       "date picker follows Beijing light/dark theme");
     ok(SETTINGS_HTML.includes("srv srvform") && SETTINGS_HTML.includes("srvswitches") &&
        SETTINGS_HTML.includes("grid-template-columns:repeat(12,1fr)") &&
        SETTINGS_HTML.includes(".srvswitches{display:grid;grid-template-columns:1fr 1fr"),
