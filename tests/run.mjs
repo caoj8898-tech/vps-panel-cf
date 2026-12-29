@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261225.1", "single VERSION constant is v20261225.1");
+    eq(VERSION, "v20261229.1", "single VERSION constant is v20261229.1");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1589,6 +1589,46 @@ async function main() {
     await req(envG, "/api/settings/servers/dd2", { method: "PUT", headers: authG, body: { name: "DD" } });
     const stNamed = await req(envG, "/api/state", { headers: authG, fetchFn: fetchG });
     eq(stNamed.json.servers.find((x) => x.id === "dd2").display_name, "DediRock DD", "renaming back restores provider+name");
+  }
+
+  // --- traffic GiB accounting + events collapse switch (2026-12-29) ---
+  {
+    eq(quotaBytes({ quota_gb: 2000 }), 2048 * GIB, "legacy 2000 quota -> 2048 GiB");
+    eq(quotaBytes({ quota_gb: 4000 }), 4096 * GIB, "legacy 4000 quota -> 4096 GiB");
+    eq(quotaBytes({ quota_gb: 10000 }), 10240 * GIB, "legacy Oracle 10000 quota -> 10240 GiB");
+    eq(quotaBytes({ quota_gb: 2000, quota_unit: "gib" }), 2000 * GIB, "marked gib 2000 stays 2000 GiB");
+    eq(quotaBytes({ quota_gb: 2048, quota_unit: "gib" }), 2048 * GIB, "gib 2048 quota bytes");
+    const mig = migrateLegacyQuota({ quota_gb: 2000 });
+    eq(mig.quota_gb, 2048, "legacy quota migrated in place");
+    eq(mig.quota_unit, "gib", "legacy quota marked gib");
+    eq(migrateLegacyQuota(mig).quota_gb, 2048, "quota migration idempotent");
+    // provider screenshot bytes format to provider numbers, labelled GB/TB
+    eq(fmtTrafficGb(101222534407 + 176343267342), "258.50 GB", "DediRock vnStat bytes -> 258.50 GB");
+    eq(fmtTrafficGb(2048 * GIB), "2.00 TB", "2048 GiB -> 2.00 TB");
+    eq(fmtTrafficGb(4096 * GIB), "4.00 TB", "4096 GiB -> 4.00 TB");
+    eq(fmtTrafficGb(10240 * GIB), "10.00 TB", "Oracle 10240 GiB -> 10.00 TB");
+    ok(DASHBOARD_HTML.includes("function fmtTraffic"), "dashboard fmtTraffic present");
+    ok(DASHBOARD_HTML.includes("fmtTraffic(totalUsed)") && DASHBOARD_HTML.includes("fmtTraffic(s.monthly.used)") && DASHBOARD_HTML.includes("fmtTraffic(s.monthly.quota)"), "home total + monthly traffic use GiB formatting");
+    ok(DASHBOARD_HTML.includes("fmtBytes(s.mem_used)") && DASHBOARD_HTML.includes("fmtBytes(s.disk_used)"), "memory/disk formatting untouched");
+    ok(DASHBOARD_HTML.includes('id="eventsToggle"') && DASHBOARD_HTML.includes("显示日志") && DASHBOARD_HTML.includes("events_visible") && DASHBOARD_HTML.includes("setEventsVisible"), "events collapse switch + remembered choice");
+    ok(DASHBOARD_HTML.includes(".evswitch input:checked ~ .track { background: #30d158; }"), "events switch Apple green");
+    ok(AGENT_SH.includes('tr.get("month") or tr.get("months")'), "agent vnstat month/months compatible");
+    ok(SETTINGS_HTML.includes("2TB 填 2048"), "settings quota hint provider numbers");
+    // legacy archive end-to-end: import 2000 -> settings shows 2048, state quota 2 TiB
+    const envT = makeEnv(); const { auth: authT } = await setupAdmin(envT, "Traffic!Pass1");
+    await req(envT, "/api/settings/import", { method: "POST", headers: authT, body: { config: { servers: [{ id: "dd", name: "DD", token: "tok-dd", quota_gb: 2000, reset_day: 1, net_mode: "both" }] } } });
+    const setT = await req(envT, "/api/settings", { headers: authT });
+    eq(setT.json.servers.find((x) => x.id === "dd").quota_gb, 2048, "imported legacy quota shows 2048 in settings");
+    await req(envT, "/api/report", { method: "POST", headers: { "X-Token": "tok-dd" }, body: agentPayload({ vnstat_rx: 101222534407, vnstat_tx: 176343267342 }) });
+    const stT = await req(envT, "/api/state", { headers: authT });
+    const ddT = stT.json.servers.find((x) => x.id === "dd");
+    eq(ddT.monthly.quota, 2048 * GIB, "state quota is 2048 GiB bytes");
+    eq(ddT.monthly.used, 101222534407 + 176343267342, "vnstat calibration fills monthly used to provider bytes");
+    ok(Math.abs(ddT.monthly.pct - 12.6) < 0.05, "monthly pct matches provider 12.6%");
+    // saving from settings (2048 shown) must not re-convert
+    await req(envT, "/api/settings/servers/dd", { method: "PUT", headers: authT, body: { quota_gb: 2048 } });
+    const setT2 = await req(envT, "/api/settings", { headers: authT });
+    eq(setT2.json.servers.find((x) => x.id === "dd").quota_gb, 2048, "settings save does not double-convert quota");
   }
 console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

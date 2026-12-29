@@ -100,6 +100,32 @@ export function fmtGb(n) {
   if (n < 10 * 1000 * 1000) return (n / 1000 ** 2).toFixed(1) + " MB";
   return (n / 1000 ** 3).toFixed(2) + " GB";
 }
+// Traffic is accounted in GiB (1024-based) like the providers do
+// (DediRock/MULTACOM quotas 2048/4096, Oracle free tier 10240), while the
+// panel still labels the units GB/TB to match the provider pages.
+export const GIB = 1024 ** 3;
+export function fmtTrafficGb(n) {
+  n = Number(n);
+  if (n < 10 * 1024 * 1024) return (n / 1024 ** 2).toFixed(1) + " MB";
+  if (n >= 1024 ** 4) return (n / 1024 ** 4).toFixed(2) + " TB";
+  return (n / GIB).toFixed(2) + " GB";
+}
+// quota_gb is stored in GiB (labelled GB). Archives created before
+// 2026-12-29 stored decimal-TB quotas (1000/2000/4000/10000 meaning
+// 1/2/4/10 TB); convert those once to 1024/2048/4096/10240 and mark
+// quota_unit="gib" so a later intentional 2000 stays 2000 GiB.
+export function migrateLegacyQuota(srv) {
+  if (!srv || typeof srv !== "object") return srv;
+  if (srv.quota_unit !== "gib") {
+    const q = num(srv.quota_gb);
+    if (q > 0 && q % 1000 === 0) srv.quota_gb = q / 1000 * 1024;
+    srv.quota_unit = "gib";
+  }
+  return srv;
+}
+export function quotaBytes(srv) {
+  return num(migrateLegacyQuota({ ...srv }).quota_gb) * GIB;
+}
 
 // ---------- time / period / alive ----------
 // period_tz: "utc" = UTC midnight reset (Oracle, aligns official calendar
@@ -200,7 +226,7 @@ export function monthlyUsed(srv, pkey, mrx, mtx) {
 export function throttleInstruction(srv, nowSec, mrx, mtx) {
   const pkey = periodKey(srv, nowSec);
   const used = monthlyUsed(srv, pkey, mrx, mtx);
-  const quota = num(srv.quota_gb) * 1000 ** 3;
+  const quota = quotaBytes(srv);
   const pct = quota > 0 ? used / quota * 100 : 0;
   const th = srv.throttle || {}, co = srv.cutoff || {};
   let mode = "none", limit = 0;
@@ -359,7 +385,7 @@ async function setSetting(db, k, v) {
 }
 async function getServers(db) {
   const { results } = await db.prepare("SELECT id, sort, data FROM servers ORDER BY sort, id").all();
-  return (results || []).map((r) => { try { return JSON.parse(r.data); } catch { return { id: r.id }; } });
+  return (results || []).map((r) => { try { return migrateLegacyQuota(JSON.parse(r.data)); } catch { return { id: r.id }; } });
 }
 async function getServerByToken(db, token) {
   if (!token) return null;
@@ -367,7 +393,7 @@ async function getServerByToken(db, token) {
     "SELECT data, (SELECT COUNT(*) FROM servers) AS total FROM servers WHERE token = ?")
     .bind(token).first();
   if (!row) return null;
-  try { return { srv: JSON.parse(row.data), total: num(row.total) }; } catch { return null; }
+  try { return { srv: migrateLegacyQuota(JSON.parse(row.data)), total: num(row.total) }; } catch { return null; }
 }
 async function saveServer(db, srv, sort) {
   if (sort === undefined) {
@@ -674,7 +700,7 @@ export function serverView(srv, st, monthly, sla, nowSec, idx, latestSha = "") {
   const pkey = periodKey(srv, nowSec);
   const m = monthly?.[`${srv.id}|${pkey}`] || { rx: 0, tx: 0 };
   const used = monthlyUsed(srv, pkey, m.rx, m.tx);
-  const quota = num(srv.quota_gb) * 1000 ** 3;
+  const quota = quotaBytes(srv);
   const daysLeft = Math.max(0, Math.floor((nextResetTs(srv, nowSec) - nowSec) / 86400));
   return {
     id: srv.id, name: String(srv.name || "").trim(), display_name: serverDisplayName(srv), color: SERVER_COLORS[idx % SERVER_COLORS.length],
@@ -1201,6 +1227,8 @@ function normalizeServerInput(body, existing = {}) {
   if (body.flag !== undefined) srv.flag = String(body.flag || "").replace(/[<>&"'`]/g, "").slice(0, 16);
   if (body.tags !== undefined) srv.tags = Array.isArray(body.tags) ? body.tags.map(String).slice(0, 10) : [];
   if (body.quota_gb !== undefined) srv.quota_gb = Math.max(0, num(body.quota_gb));
+  if (body.quota_unit === "gib") srv.quota_unit = "gib";
+  migrateLegacyQuota(srv);
   if (body.net_mode !== undefined) srv.net_mode = ["tx", "rx", "both", "max"].includes(body.net_mode) ? body.net_mode : "tx";
   if (body.reset_day !== undefined) srv.reset_day = Math.max(1, Math.min(28, Math.trunc(num(body.reset_day, 1)) || 1));
   if (body.period_tz !== undefined) srv.period_tz = body.period_tz === "utc" ? "utc" : "local";
@@ -1249,7 +1277,7 @@ function normalizeServerInput(body, existing = {}) {
     srv.cutoff = { enabled: !!body.cutoff_enabled, pct: co.pct == null ? 95 : co.pct };
   }
   if (body.used_offset_gb !== undefined && body.used_offset_gb !== null && body.used_offset_gb !== "") {
-    srv.used_offset = Math.round(num(body.used_offset_gb) * 1000 ** 3);
+    srv.used_offset = Math.round(num(body.used_offset_gb) * GIB);
     srv.used_offset_period = periodKey(srv, Math.floor(Date.now() / 1000));
   }
   if (body.used_offset !== undefined) srv.used_offset = Math.trunc(num(body.used_offset));
@@ -1267,7 +1295,7 @@ async function createServer(db, body) {
   }
   let srv = {
     id, name: String(body.name ?? "").trim(), token: String(body.token || "") || randToken(),
-    flag: "", country: "", tags: [], quota_gb: 0, reset_day: 1, net_mode: "tx",
+    flag: "", country: "", tags: [], quota_gb: 0, quota_unit: "gib", reset_day: 1, net_mode: "tx",
     expire_date: "", last_ip: "",
     period_tz: isOracleServer({ id, name: body.name }) ? "utc" : "local",
     show_alive: true, show_alive_set: true, created_manual: "",
@@ -1649,7 +1677,7 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
     const offlineSec = num(alerts.offline_minutes, 5) * 60;
     for (const srv of servers) {
       const name = serverDisplayName(srv);
-      const quota = num(srv.quota_gb) * 1000 ** 3;
+      const quota = quotaBytes(srv);
       if (quota > 0) {
         const pkey = periodKey(srv, nowSec);
         const m = cronMonthly[`${srv.id}|${pkey}`] || { rx: 0, tx: 0 };
@@ -1658,7 +1686,7 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
         for (const th of thresholds) {
           if (pct >= num(th)) {
             await alertOnce(`traffic:${srv.id}:${pkey}:${th}`, srv.id, "traffic",
-              `⚠️ 流量告警：${name} 本周期已用 ${pct.toFixed(1)}%（${fmtGb(used)} / ${fmtGb(quota)}），达到 ${th}% 阈值`);
+              `⚠️ 流量告警：${name} 本周期已用 ${pct.toFixed(1)}%（${fmtTrafficGb(used)} / ${fmtTrafficGb(quota)}），达到 ${th}% 阈值`);
           }
         }
       }

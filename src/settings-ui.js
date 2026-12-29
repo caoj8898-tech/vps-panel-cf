@@ -89,7 +89,7 @@ button:disabled{background:#e9e9ea;color:#a7b0ba;cursor:not-allowed}
 <div><label>ID（英文/数字/-/_，建好不能改）</label><input id="n_id" placeholder="oracle"></div>
 <div><label>名称</label><input id="n_name" placeholder="甲骨文-圣何塞"></div>
 <div><label>国家代码（两位，如 us）</label><input id="n_country" maxlength="2"></div>
-<div><label>月流量上限 GB（0=不限）</label><input id="n_quota" type="number" step="any" value="0"></div>
+<div><label>月流量上限 GB（商家口径，2TB 填 2048，10TB 填 10240，0=不限）</label><input id="n_quota" type="number" step="any" value="0"></div>
 <div><label>计费方式</label><select id="n_mode"><option value="tx">仅出站 (Tx)</option><option value="rx">仅入站 (Rx)</option><option value="both">双向</option><option value="max">双向取大</option></select></div>
 <div><label>每月重置日（1-28）</label><input id="n_reset" type="number" min="1" max="28" value="1"></div>
 <div><label>重置时区</label><select id="n_tz"><option value="local">北京时间</option><option value="utc">UTC</option></select></div>
@@ -257,7 +257,7 @@ function srvForm(s){
  '<div><label>服务商（留空=按 IP 自动查）</label><input id="f_provider_'+s.id+'" placeholder="'+esc(s.provider_auto||"自动查询")+'" value="'+esc(s.provider_manual||"")+'"></div>'+
  '<div><label>地区中文（留空=自动）</label><input id="f_region_zh_'+s.id+'" placeholder="'+esc(s.region_zh_auto||"自动查询")+'" value="'+esc(s.region_zh_manual||"")+'"></div>'+
  '<div><label>地区英文（留空=自动）</label><input id="f_region_en_'+s.id+'" placeholder="'+esc(s.region_en_auto||"自动查询")+'" value="'+esc(s.region_en_manual||"")+'"></div>'+
- '<div><label>月流量上限 GB</label><input id="f_quota_'+s.id+'" type="number" step="any" value="'+(s.quota_gb||0)+'"></div>'+
+ '<div><label>月流量上限 GB（2TB=2048）</label><input id="f_quota_'+s.id+'" type="number" step="any" value="'+(s.quota_gb||0)+'"></div>'+
  '<div><label>计费方式</label><select id="f_mode_'+s.id+'">'+["tx","rx","both","max"].map(function(m){return '<option value="'+m+'"'+(s.net_mode===m?" selected":"")+">"+({tx:"仅出站 (Tx)",rx:"仅入站 (Rx)",both:"双向",max:"双向取大"})[m]+"</option>";}).join("")+'</select></div>'+
  '<div><label>每月重置日（1-28）</label><input id="f_reset_'+s.id+'" type="number" min="1" max="28" value="'+(s.reset_day||1)+'"></div>'+
  '<div><label>重置时区</label><select id="f_tz_'+s.id+'"><option value="local"'+(s.period_tz!=="utc"?" selected":"")+'>北京时间</option><option value="utc"'+(s.period_tz==="utc"?" selected":"")+'>UTC</option></select></div>'+
