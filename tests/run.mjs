@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261229.11", "single VERSION constant is v20261229.11");
+    eq(VERSION, "v20261229.12", "single VERSION constant is v20261229.12");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1737,6 +1737,39 @@ async function main() {
     ok(SETTINGS_HTML.includes('id="s_gl_oracle"') && SETTINGS_HTML.includes('id="s_gl_aws"') &&
        SETTINGS_HTML.includes('id="s_gl_vps"') && SETTINGS_HTML.includes("首页分组名"),
        "settings appearance editable group labels");
+    // Oracle/AWS label fields hidden until such a server exists: wrappers
+    // start display:none (no flash before load), syncGroupLabelFields
+    // shows each only when a matching server is present, inputs stay in
+    // the DOM so saving appearance never clears a hidden name.
+    ok(SETTINGS_HTML.includes('id="s_gl_oracle_wrap" style="display:none"') &&
+       SETTINGS_HTML.includes('id="s_gl_aws_wrap" style="display:none"') &&
+       !SETTINGS_HTML.includes('id="s_gl_vps_wrap"'),
+       "oracle/aws label fields hidden by default, vps field always shown");
+    const mSync = SETTINGS_HTML.match(/function srvGroupKind\(s\)\{[\s\S]*?\n\}\nasync function load\(\)/);
+    ok(!!mSync, "srvGroupKind/syncGroupLabelFields logic found");
+    if (mSync) {
+      const wraps = { s_gl_oracle_wrap: { style: { display: "none" } },
+                      s_gl_aws_wrap: { style: { display: "none" } } };
+      const runSync = (servers) => new Function("DATA", "document",
+        mSync[0].replace(/\nasync function load\(\)$/, "") +
+        ";syncGroupLabelFields();return srvGroupKind;")(
+        { servers }, { getElementById: (id) => wraps[id] });
+      const kindOf = runSync([{ server_type: "vps", provider: "DediRock", name: "", id: "dd" }]);
+      eq(wraps.s_gl_oracle_wrap.style.display, "none", "no oracle server: oracle label field hidden");
+      eq(wraps.s_gl_aws_wrap.style.display, "none", "no aws server: aws label field hidden");
+      eq(kindOf({ server_type: "oracle", name: "x" }), "oracle", "settings kind oracle by type");
+      eq(kindOf({ server_type: "vps", provider: "Amazon AWS", name: "日本" }), "aws", "settings kind aws by provider");
+      eq(kindOf({ server_type: "vps", name: "clawserver" }), "vps", "settings kind aws substring is not aws");
+      runSync([{ server_type: "oracle", name: "甲骨文", id: "o1" },
+               { server_type: "vps", provider: "DediRock", name: "", id: "dd" }]);
+      eq(wraps.s_gl_oracle_wrap.style.display, "", "oracle server exists: oracle label field shown");
+      eq(wraps.s_gl_aws_wrap.style.display, "none", "still no aws server: aws label field hidden");
+      runSync([{ server_type: "vps", name: "AWS 韩国", id: "a1" }]);
+      eq(wraps.s_gl_oracle_wrap.style.display, "none", "oracle removed: oracle label field hidden again");
+      eq(wraps.s_gl_aws_wrap.style.display, "", "aws server exists: aws label field shown");
+      runSync([]);
+      eq(wraps.s_gl_aws_wrap.style.display, "none", "no servers: aws label field hidden");
+    }
     ok(AGENT_SH.includes("ip_family()") && AGENT_SH.includes('ip4addr=$(ip_family 4)') &&
        AGENT_SH.includes('ip6addr=$(ip_family 6)') && AGENT_SH.includes('"ip4":"%s","ip6":"%s"'),
        "agent reports ip4/ip6 separately");

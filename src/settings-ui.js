@@ -211,15 +211,15 @@ button:disabled{background:#e9e9ea;color:#a7b0ba;cursor:not-allowed}
 
 <div class="card"><h2>外观</h2><div class="grid">
 <div><label>面板标题</label><input id="s_title"></div>
-<div><label>首页分组名 · 甲骨文组</label><input id="s_gl_oracle" maxlength="32" placeholder="甲骨文 Oracle"></div>
-<div><label>首页分组名 · AWS 组</label><input id="s_gl_aws" maxlength="32" placeholder="AWS"></div>
+<div id="s_gl_oracle_wrap" style="display:none"><label>首页分组名 · 甲骨文组</label><input id="s_gl_oracle" maxlength="32" placeholder="甲骨文 Oracle"></div>
+<div id="s_gl_aws_wrap" style="display:none"><label>首页分组名 · AWS 组</label><input id="s_gl_aws" maxlength="32" placeholder="AWS"></div>
 <div><label>首页分组名 · 普通组</label><input id="s_gl_vps" maxlength="32" placeholder="普通 VPS"></div>
 <div class="swrow"><span>深色模式</span><span class="swstate" id="st_theme_dark">关闭</span><label class="switch"><input type="checkbox" id="theme_dark" onchange="window.__setManualTheme&&window.__setManualTheme(this.checked?\'dark\':\'light\')"><span class="track"></span><span class="knob"></span></label></div><small style="margin-top:22px">手动切换只是临时的，到了早上 7 点 / 晚上 6 点会自动按时间切换。</small><div><label>背景颜色（如 #eef1f4）</label><input id="s_bg" type="color" oninput="previewBg(this.value)"></div></div>
 <div class="cgtitle">自定义分组</div><div id="custom_groups"></div>
 <button type="button" class="addgroup" onclick="openGroupSheet(-1)">＋ 新增分组</button>
 <button onclick="saveAppearance()">保存外观</button>
 <div class="msg" id="appearance_msg"></div>
-<small>首页点「按种类」时按这三个分组名显示（甲骨文 / AWS / 其他服务器自动归组），清空保存恢复默认名。自定义分组里的服务器不再进上面三组，删组后自动回原分组；每组内部可长按拖动排序。选颜色时本页立刻预览，保存后白天（北京时间 07:00-18:00）首页/详情/对比都用这个背景；夜间 18:00-07:00 自动整页深色，不用手动切。</small></div>
+<small>首页点「按种类」时按分组名显示（甲骨文 / AWS 分组名只在有对应服务器时出现，其他服务器自动归普通组），清空保存恢复默认名。自定义分组里的服务器不再进上面三组，删组后自动回原分组；每组内部可长按拖动排序。选颜色时本页立刻预览，保存后白天（北京时间 07:00-18:00）首页/详情/对比都用这个背景；夜间 18:00-07:00 自动整页深色，不用手动切。</small></div>
 
 <div class="card"><h2>告警推送</h2>
 <div class="swrow"><span>开启告警</span><span class="swstate" id="st_a_enabled">开启</span><label class="switch"><input type="checkbox" id="a_enabled" checked onchange="toggleAlerts(this)"><span class="track"></span><span class="knob"></span></label></div>
@@ -366,10 +366,28 @@ function srvIdSuffix(s){return String((s&&s.name)||"").trim()?"（"+esc((s&&s.id
 async function api(path,opt){var r=await fetch(path,opt||{});var d=await r.json().catch(function(){return{};});if(!r.ok)throw new Error(d.error||("请求失败 "+r.status));return d;}
 function post(path,body){return api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});}
 function sw(id,on,extra){return '<span class="swstate" id="st_'+id+'">'+(on?"开启":"关闭")+'</span><label class="switch"><input type="checkbox" id="'+id+'"'+(on?" checked":"")+' onchange="document.getElementById(\\'st_'+id+'\\').textContent=this.checked?\\'开启\\':\\'关闭\\';'+(extra||"")+'"><span class="track"></span><span class="knob"></span></label>';}
+// Same kind rule as the home page serverKind: Oracle by server_type,
+// AWS by provider/name/id, everything else is a plain VPS.
+function srvGroupKind(s){
+ if(s&&s.server_type==="oracle")return "oracle";
+ var t=(((s&&s.provider)||"")+" "+((s&&s.name)||"")+" "+((s&&s.display_name)||"")+" "+((s&&s.id)||"")).toLowerCase();
+ if(/(^|[^a-z])aws([^a-z]|$)|amazon|亚马逊/.test(t))return "aws";
+ return "vps";
+}
+// The Oracle/AWS label fields only show when such a server exists (the
+// inputs stay in the DOM hidden, so saving appearance never clears a
+// previously set name). Called on every load, so adding / deleting /
+// re-typing a server shows or hides the field right away.
+function syncGroupLabelFields(){
+ var list=(DATA&&DATA.servers)||[];
+ document.getElementById("s_gl_oracle_wrap").style.display=list.some(function(s){return srvGroupKind(s)==="oracle";})?"":"none";
+ document.getElementById("s_gl_aws_wrap").style.display=list.some(function(s){return srvGroupKind(s)==="aws";})?"":"none";
+}
 async function load(){
  DATA=await api("/api/settings");
  document.getElementById("s_title").value=DATA.site_title||"";
  var gl=DATA.group_labels||{};document.getElementById("s_gl_oracle").value=gl.oracle||"";document.getElementById("s_gl_aws").value=gl.aws||"";document.getElementById("s_gl_vps").value=gl.vps||"";
+ syncGroupLabelFields();
  document.getElementById("s_bg").value=/^#[0-9a-fA-F]{6}$/.test(DATA.bg_color||"")?DATA.bg_color:"#eef1f4";
  document.getElementById("p_user").value=DATA.dashboard_user||"admin";
  var a=DATA.alerts||{};
