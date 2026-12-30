@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261230.7", "single VERSION constant is v20261230.7");
+    eq(VERSION, "v20261230.8", "single VERSION constant is v20261230.8");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -2340,6 +2340,19 @@ async function main() {
     ok(DASHBOARD_HTML.includes("ptrAllowed") && DASHBOARD_HTML.includes("松开刷新")
       && DASHBOARD_HTML.includes('d.version !== "__VERSION__"'),
       "mobile pull-to-refresh with version check present");
+    ok(DASHBOARD_HTML.includes('ptrShowVersion("已更新到 __VERSION__")')
+      && DASHBOARD_HTML.includes('ptrShowVersion("已是最新 __VERSION__")')
+      && DASHBOARD_HTML.includes('sessionStorage.setItem("ptrUpdatedVersion", d.version)')
+      && DASHBOARD_HTML.includes("}, 2500);"),
+      "pull-to-refresh shows version capsule ~2.5s (updated / latest)");
+    ok(DASHBOARD_HTML.includes('localStorage.getItem("panelLastVersion")')
+      && DASHBOARD_HTML.includes('window.innerWidth > 520 && ptrLastVer')
+      && DASHBOARD_HTML.includes('ptrVerNum("__VERSION__") > ptrVerNum(ptrLastVer)'),
+      "desktop refresh shows updated capsule only when version newer");
+    ok(DASHBOARD_HTML.includes("#ptr { position: fixed;")
+      && DASHBOARD_HTML.includes("pointer-events: none; transition: transform .18s ease; }")
+      && DASHBOARD_HTML.includes("@media (prefers-color-scheme: dark) { #ptr {"),
+      "version capsule top overlay, click-through, dark theme synced");
     ok(DASHBOARD_HTML.includes("🟢 新货上架 · 点我确认"), "new-stock marker present");
     ok(DASHBOARD_HTML.includes("p.last_error"), "unknown reason rendered beside status");
 
