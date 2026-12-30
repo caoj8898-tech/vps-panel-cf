@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261230.11", "single VERSION constant is v20261230.11");
+    eq(VERSION, "v20261230.12", "single VERSION constant is v20261230.12");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -2240,7 +2240,7 @@ async function main() {
       "blocked reason shown", cfgE.plans[0].last_error);
     await runRestockTick(cfgE, T0 + 20 * 60,
       { fetchFn: async () => new Response("<p>hello</p>"), notifyFn: uNotify });
-    eq(cfgE.plans[0].last_error, "页面无库存标记", "no-marker reason shown");
+    eq(cfgE.plans[0].last_error, "页面无库存标记，无在线探针", "no-marker reason shown");
     await runRestockTick(cfgE, T0 + 40 * 60,
       { fetchFn: async () => new Response(pickOut), notifyFn: uNotify });
     eq(cfgE.plans[0].last_result, "out", "pickmyvps fixture verdict out in tick");
@@ -2275,7 +2275,7 @@ async function main() {
           enabled: true, status: "out" }] });
       await runRestockTick(cfgW2, T0, { notifyFn: uNotify,
         fetchFn: async () => new Response("<title>请稍候…</title>challenge-platform", { status: 200 }) });
-      eq(cfgW2.plans[0].last_error, "页面被拦截（人机验证）", "200 challenge reason is blocked, not no-marker");
+      eq(cfgW2.plans[0].last_error, "页面被拦截（人机验证），无在线探针", "200 challenge reason is blocked, not no-marker");
       // Stock page walled, order page readable -> order verdict wins.
       const cfgW3 = normalizeRestock({ seeded: true, enabled: true, interval_min: 20,
         last_check_at: 0, plans: [{ id: "w3", name: "绿云 BudgetKVMLA-2",
@@ -2340,6 +2340,12 @@ async function main() {
       && DASHBOARD_HTML.includes(".racts { flex-direction: column; align-items: flex-end;")
       && DASHBOARD_HTML.includes(".rrow.plan .grow { flex: 1 1 auto; min-width: 0; }"),
       "mobile plan row: text left wide, controls stacked in rows right");
+    ok(DASHBOARD_HTML.includes('class="rcoupon"') && DASHBOARD_HTML.includes("· 点我复制</button>")
+      && DASHBOARD_HTML.includes("border: 1px dashed rgba(36,138,61,.6)")
+      && DASHBOARD_HTML.includes("event.stopPropagation();copyRestockCoupon(this,"),
+      "coupon green dashed capsule under config, whole capsule copies, no row-edit trigger");
+    ok(DASHBOARD_HTML.includes("已复制 ✓") && DASHBOARD_HTML.includes("优惠码：暂无"),
+      "coupon copy feedback in place, no-coupon grey text");
     ok(DASHBOARD_HTML.includes("等下一轮检查确认原因"),
       "unknown without recorded reason still shows placeholder reason");
     ok(DASHBOARD_HTML.includes("ptrAllowed") && DASHBOARD_HTML.includes("松开刷新")
@@ -2456,6 +2462,56 @@ async function main() {
       ok(AGENT_SH.includes("restock_probe") && AGENT_SH.includes("run_restock_probe")
         && AGENT_SH.includes("169.254.0.0/16") && !AGENT_SH.includes("eval "),
         "agent probe fetch present, private ranges refused, no eval");
+    }
+
+    // ---- Generic fallback chain: probe rotation + staged reasons ----
+    {
+      const cfgR = normalizeRestock({ enabled: true, interval_min: 20, seeded: true, plans: [
+        { id: "la", name: "绿云 BudgetKVMLA-2", note: "洛杉矶", price: 25, enabled: true, status: "out",
+          stock_url: "https://stock.example.com/la", order_url: "https://shop.example.com/cart?pid=2" },
+      ]});
+      const blockedFetch = async () => new Response("Just a moment...", { status: 403 });
+      const nFn = async () => ({ ok: ["serverchan"], failed: [] });
+      await runRestockTick(cfgR, T0, { fetchFn: blockedFetch, notifyFn: nFn, probeAvailable: true });
+      const nonceR = cfgR.probe_tasks[0].nonce;
+      eq(takeProbeTasks(cfgR, "dd", T0 + 30).length, 1, "rotation: dd takes first");
+      // DD also walled -> rotate, staged reason, task kept for CC.
+      await applyProbeResults(cfgR, [{ nonce: nonceR, plan_id: "la", pages: [
+        { url: "https://stock.example.com/la", status: 403, text: "Just a moment..." }]}],
+        T0 + 60, { notifyFn: nFn, serverId: "dd", probeCount: 2 });
+      eq(cfgR.probe_tasks.length, 1, "rotation: task kept after first probe walled");
+      ok(cfgR.plans[0].last_error.includes("换探针代查中"), "rotation: staged reason", cfgR.plans[0].last_error);
+      eq(takeProbeTasks(cfgR, "dd", T0 + 90).length, 0, "rotation: failed probe not re-offered");
+      eq(takeProbeTasks(cfgR, "cc", T0 + 90).length, 1, "rotation: cc takes over");
+      // CC reads it: sold out -> recovered automatically, reason cleared.
+      await applyProbeResults(cfgR, [{ nonce: nonceR, plan_id: "la", pages: [
+        { url: "https://stock.example.com/la", status: 200, text: "BudgetKVMLA-2 售罄 Out of Stock" }]}],
+        T0 + 120, { notifyFn: nFn, serverId: "cc", probeCount: 2 });
+      eq(cfgR.plans[0].status, "out", "rotation: second probe verdict applied");
+      eq(cfgR.plans[0].last_error, "", "rotation: reason cleared on recovery");
+      eq(cfgR.probe_tasks.length, 0, "rotation: task consumed on success");
+      // All probes walled -> final staged reason, task dropped till next round.
+      await runRestockTick(cfgR, T0 + 20 * 60, { fetchFn: blockedFetch, notifyFn: nFn, probeAvailable: true });
+      const nonce2 = cfgR.probe_tasks[0].nonce;
+      takeProbeTasks(cfgR, "dd", T0 + 20 * 60 + 10);
+      await applyProbeResults(cfgR, [{ nonce: nonce2, plan_id: "la", pages: [
+        { url: "https://stock.example.com/la", status: 403, text: "" }]}],
+        T0 + 20 * 60 + 20, { notifyFn: nFn, serverId: "dd", probeCount: 2 });
+      takeProbeTasks(cfgR, "cc", T0 + 20 * 60 + 30);
+      await applyProbeResults(cfgR, [{ nonce: nonce2, plan_id: "la", pages: [
+        { url: "https://stock.example.com/la", status: 403, text: "" }]}],
+        T0 + 20 * 60 + 40, { notifyFn: nFn, serverId: "cc", probeCount: 2 });
+      eq(cfgR.probe_tasks.length, 0, "all probes walled: task dropped");
+      ok(cfgR.plans[0].last_error.includes("直抓和探针都读不到"),
+        "all probes walled: final staged reason", cfgR.plans[0].last_error);
+      // Unknown without block (no marker) also enters probe stage.
+      const cfgU = normalizeRestock({ enabled: true, interval_min: 20, seeded: true, plans: [
+        { id: "x", name: "X Plan", enabled: true, status: "out",
+          stock_url: "https://stock.example.com/x", order_url: "" }]});
+      await runRestockTick(cfgU, T0, { fetchFn: async () => new Response("<html>hello</html>"),
+        notifyFn: nFn, probeAvailable: true });
+      eq(cfgU.probe_tasks.length, 1, "no-marker unknown also queues probe");
+      ok(cfgU.plans[0].last_error.includes("探针代查中"), "no-marker staged reason", cfgU.plans[0].last_error);
     }
 
     // ---- Backup round-trip: ALL settings identical after restore ----

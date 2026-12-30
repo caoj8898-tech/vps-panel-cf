@@ -122,7 +122,9 @@ export function normalizeRestock(raw) {
       return { plan_id: planId, urls, nonce,
         queued_at: Math.max(0, Math.trunc(Number(t.queued_at) || 0)),
         assigned_to: cleanText(t.assigned_to, 64),
-        assigned_at: Math.max(0, Math.trunc(Number(t.assigned_at) || 0)) };
+        assigned_at: Math.max(0, Math.trunc(Number(t.assigned_at) || 0)),
+        tried: (Array.isArray(t.tried) ? t.tried : [])
+          .map((x) => cleanText(x, 64)).filter(Boolean).slice(0, 8) };
     }).filter(Boolean).slice(0, RESTOCK_MAX_PLANS);
   return {
     enabled: v.enabled !== false,
@@ -503,7 +505,7 @@ export function queueProbeTask(cfg, plan, nowSec) {
   cfg.probe_tasks = (cfg.probe_tasks || []).filter((t) => t.plan_id !== plan.id);
   const task = { plan_id: plan.id, urls,
     nonce: `${plan.id}-${nowSec}-${Math.random().toString(36).slice(2, 8)}`,
-    queued_at: nowSec, assigned_to: "", assigned_at: 0 };
+    queued_at: nowSec, assigned_to: "", assigned_at: 0, tried: [] };
   cfg.probe_tasks.push(task);
   return task;
 }
@@ -515,6 +517,7 @@ export function takeProbeTasks(cfg, serverId, nowSec) {
   const out = [];
   for (const t of cfg.probe_tasks || []) {
     if (nowSec - t.queued_at > 3600) continue; // stale round, drop
+    if ((t.tried || []).includes(serverId)) continue; // already failed here, rotate
     if (t.assigned_to && t.assigned_to !== serverId && nowSec - t.assigned_at < 600) continue;
     t.assigned_to = serverId; t.assigned_at = nowSec;
     out.push({ plan_id: t.plan_id, urls: t.urls, nonce: t.nonce });
@@ -527,7 +530,7 @@ export function takeProbeTasks(cfg, serverId, nowSec) {
 // text}]}]. Only results matching a queued task nonce and that task's
 // own URLs are accepted (an agent cannot inject verdicts for arbitrary
 // pages); text is size-capped and judged by the same parseStock.
-export async function applyProbeResults(cfg, results, nowSec, { notifyFn, persistFn } = {}) {
+export async function applyProbeResults(cfg, results, nowSec, { notifyFn, persistFn, serverId = "", probeCount = 3 } = {}) {
   const notified = [];
   let applied = 0;
   for (const r of Array.isArray(results) ? results.slice(0, RESTOCK_MAX_PLANS) : []) {
@@ -535,13 +538,14 @@ export async function applyProbeResults(cfg, results, nowSec, { notifyFn, persis
     const task = (cfg.probe_tasks || []).find((t) => t.nonce === String(r.nonce || ""));
     if (!task) continue;
     const plan = cfg.plans.find((p) => p.id === task.plan_id);
-    cfg.probe_tasks = cfg.probe_tasks.filter((t) => t !== task);
-    if (!plan || !plan.enabled || !cfg.enabled) continue;
+    if (!plan || !plan.enabled || !cfg.enabled) {
+      cfg.probe_tasks = cfg.probe_tasks.filter((t) => t !== task);
+      continue;
+    }
     const pages = (Array.isArray(r.pages) ? r.pages : []).slice(0, 2)
       .filter((pg) => pg && task.urls.includes(String(pg.url || "")))
       .map((pg) => ({ url: String(pg.url), status: Math.trunc(Number(pg.status) || 0),
         text: String(pg.text || "").slice(0, 65536) }));
-    if (!pages.length) continue;
     applied++;
     let verdict = "unknown", verdictText = "", extraText = "";
     for (const pg of pages) {
@@ -552,12 +556,27 @@ export async function applyProbeResults(cfg, results, nowSec, { notifyFn, persis
       }
     }
     if (verdict === "unknown") {
+      // Generic fallback chain, last stage: this probe could not read
+      // it either -> rotate to another probe automatically (up to 3
+      // probes) before giving up for this round. Staged reason tells
+      // Alex exactly which stage it is stuck at.
       const blocked = pages.some((pg) => [401, 403, 429, 503].includes(pg.status) || isChallengePage(pg.text));
-      plan.last_error = blocked ? "页面被拦截（探针也读不到）" : "页面无库存标记";
+      task.tried = [...new Set([...(task.tried || []), serverId].filter(Boolean))];
       plan.last_result = "unknown";
       plan.last_checked_at = nowSec;
+      if (task.tried.length < Math.min(3, Math.max(1, probeCount))) {
+        task.assigned_to = ""; task.assigned_at = 0;
+        plan.last_error = (blocked ? "页面被拦截" : "页面无库存标记")
+          + `（探针${task.tried.length}读不到，换探针代查中）`;
+      } else {
+        cfg.probe_tasks = cfg.probe_tasks.filter((t) => t !== task);
+        plan.last_error = blocked
+          ? "页面被拦截（直抓和探针都读不到，等下一轮）"
+          : "页面无库存标记（直抓和探针都无标记，等下一轮）";
+      }
       continue;
     }
+    cfg.probe_tasks = cfg.probe_tasks.filter((t) => t !== task);
     plan.last_error = "";
     if (await applyRestockVerdict(cfg, plan, verdict, verdictText, nowSec, { notifyFn, persistFn, extraText }))
       notified.push(plan.id);
@@ -597,17 +616,16 @@ export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn, persistFn
     if (verdict === "unknown") {
       plan.last_checked_at = nowSec;
       plan.last_result = "unknown";
-      if (blocked) {
-        // Worker egress is walled: hand this plan's own configured
-        // pages to an online probe agent (DD/CC) to fetch instead.
-        const queued = probeAvailable ? queueProbeTask(cfg, plan, nowSec) : null;
-        plan.last_error = (page.ok ? "页面被拦截（人机验证）" : (page.error || "页面被拦截"))
-          + (queued ? "，探针代查中" : "");
-      } else if (!page.ok) {
-        plan.last_error = page.error || "抓取失败";
-      } else {
-        plan.last_error = "页面无库存标记";
-      }
+      // Generic fallback chain: Worker direct -> fingerprint retry ->
+      // official order page (above) -> probe agents with rotation.
+      // ANY unknown verdict enters the probe stage, not only blocked
+      // ones, so similar problems resolve themselves the same way.
+      const queued = probeAvailable ? queueProbeTask(cfg, plan, nowSec) : null;
+      const stage = blocked
+        ? (page.ok ? "页面被拦截（人机验证）" : (page.error || "页面被拦截"))
+        : (!page.ok ? (page.error || "抓取失败") : "页面无库存标记");
+      plan.last_error = stage + (queued ? "，探针代查中"
+        : (probeAvailable ? "" : "，无在线探针"));
       continue; // keep prior status, never false-alert
     }
     if (verdict === "in" && plan.status !== "in" && !orderText &&

@@ -1260,7 +1260,12 @@ export async function handleReport(db, settings, srv, payload, nowSec, fetchFn =
     const cfg = restockOf(settings);
     const beforeProbe = JSON.stringify(cfg);
     if (Array.isArray(payload.restock_probe_results) && payload.restock_probe_results.length) {
-      await applyProbeResults(cfg, payload.restock_probe_results, nowSec, {
+      let probeCount = 3;
+      try {
+        const pc = await db.prepare("SELECT COUNT(*) AS c FROM state WHERE last_ts > ?").bind(nowSec - 180).first();
+        probeCount = Math.max(1, num(pc?.c) || 1);
+      } catch { }
+      await applyProbeResults(cfg, payload.restock_probe_results, nowSec, { serverId: srv.id, probeCount,
         persistFn: async (c) => {
           settings.restock = JSON.stringify(c);
           await setSetting(db, "restock", settings.restock);
