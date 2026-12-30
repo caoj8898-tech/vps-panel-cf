@@ -1237,8 +1237,8 @@ async function main() {
     ok(DASHBOARD_HTML.includes("function osIcon") && DASHBOARD_HTML.includes("#e95420") && DASHBOARD_HTML.includes("#d70a53"), "os icons ubuntu/debian embedded svg");
     ok(DASHBOARD_HTML.indexOf("osIcon(s.os)") < DASHBOARD_HTML.indexOf("esc(s.os) + avHtml"), "os icon before os text (A版)");
     ok(DASHBOARD_HTML.includes("expTag + daysTag"), "expiry pill before days pill");
-    ok(DASHBOARD_HTML.includes("esc(s.name || (s.provider ? \"\" : s.id)) + '</span>' + oracleBadge + archBadge"), "oracle badge + ARM/AMD after server name");
-    ok(DASHBOARD_HTML.includes('alt="ORACLE"') && DASHBOARD_HTML.includes("data:image/png;base64,"), "oracle badge exact cropped app-icon ring+wordmark embedded");
+    ok(DASHBOARD_HTML.includes("esc(s.name || (s.provider ? \"\" : s.id)) + '</span>' + archBadge"), "ARM/AMD after server name, no oracle ring badge");
+    ok(!DASHBOARD_HTML.includes("oracleBadge") && !DASHBOARD_HTML.includes('alt="ORACLE"'), "red oracle ring icon removed (Alex 2026-12-31)");
     ok(SETTINGS_HTML.includes("服务器类型") && SETTINGS_HTML.includes("存活 / 在线天数（手动改"), "settings type + manual days");
 
     const envD = makeEnv();
@@ -1569,7 +1569,7 @@ async function main() {
     eq(stG3.json.servers.find((x) => x.id === "dd2").provider, "DediRock", "clearing manual restores auto");
     ok(DASHBOARD_HTML.includes("providerPrefix") && DASHBOARD_HTML.includes("regionBadge"), "dashboard provider prefix + region badge");
     ok(DASHBOARD_HTML.includes("regionbadge") && DASHBOARD_HTML.includes("flex-direction: column") && DASHBOARD_HTML.includes("rzh") && DASHBOARD_HTML.includes("ren"), "region pill stacked zh over en");
-    ok(DASHBOARD_HTML.includes(".regionbadge { margin-left: auto; margin-right: auto;") && DASHBOARD_HTML.includes(".head:has(.regionbadge) .uptime { margin-left: 0; }"), "region pill dynamically centered between name and uptime");
+    ok(DASHBOARD_HTML.includes(".regionbadge { margin-left: auto; margin-right: 0;") && DASHBOARD_HTML.includes(".osline .uptime { margin-left: auto;"), "scheme A: region pill first line right, uptime second line right");
     ok(DASHBOARD_HTML.includes(".head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap;") && DASHBOARD_HTML.includes("flex: none; max-width: 100%"), "long provider name wraps region pill instead of truncating");
     ok(SETTINGS_HTML.includes("f_provider_") && SETTINGS_HTML.includes("f_region_zh_") && SETTINGS_HTML.includes("provider_manual"), "settings manual provider/region fields");
     // settings server list name syncs provider+manual like home (no dup)
