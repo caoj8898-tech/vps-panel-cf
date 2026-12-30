@@ -17,7 +17,7 @@ const CITY_ZH = {
   "san diego": "圣迭戈", "irvine": "尔湾", "tustin": "塔斯廷",
   "tokyo": "东京", "osaka": "大阪", "seoul": "首尔", "singapore": "新加坡",
   "hong kong": "香港", "taipei": "台北", "sydney": "悉尼", "melbourne": "墨尔本",
-  "london": "伦敦", "frankfurt": "法兰克福", "amsterdam": "阿姆斯特丹",
+  "london": "伦敦", "slough": "斯劳", "newport": "纽波特", "frankfurt": "法兰克福", "amsterdam": "阿姆斯特丹",
   "paris": "巴黎", "zurich": "苏黎世", "stockholm": "斯德哥尔摩",
   "toronto": "多伦多", "montreal": "蒙特利尔", "vancouver": "温哥华",
   "mumbai": "孟买", "delhi": "德里", "bangalore": "班加罗尔",
@@ -107,6 +107,24 @@ export function cleanGeoText(v, max = 48) {
   return String(v || "").replace(/[<>&"'`\\]/g, "").replace(/\s+/g, " ").trim().slice(0, max);
 }
 
+// Country codes are case-insensitive. "uk" is the common name people type
+// for Britain, but the ISO/flag code is "gb" (flagcdn has no uk.png, so
+// uk showed a broken "?"). Map common aliases / alpha-3 / names to the
+// two-letter code on save and on display, so stored "uk" also fixes itself.
+const COUNTRY_ALIASES = {
+  uk: "gb", gbr: "gb", eng: "gb", "英国": "gb", "英格兰": "gb", "大不列颠": "gb",
+  usa: "us", "美国": "us", chn: "cn", "中国": "cn", hkg: "hk", "香港": "hk",
+  twn: "tw", "台湾": "tw", jpn: "jp", "日本": "jp", kor: "kr", "韩国": "kr",
+  sgp: "sg", "新加坡": "sg", deu: "de", "德国": "de", fra: "fr", "法国": "fr",
+  nld: "nl", "荷兰": "nl", can: "ca", "加拿大": "ca", aus: "au", "澳大利亚": "au",
+  ind: "in", "印度": "in", tp: "tl",
+};
+export function normalizeCountryCode(v) {
+  const c = String(v || "").trim().toLowerCase();
+  if (COUNTRY_ALIASES[c]) return COUNTRY_ALIASES[c];
+  return /^[a-z]{2}$/.test(c) ? c : "";
+}
+
 export function normalizeProvider(org, isp) {
   const both = cleanGeoText(`${org || ""} ${isp || ""}`, 120);
   for (const [re, name] of PROVIDER_ALIASES) if (name && re.test(both)) return name;
@@ -126,19 +144,31 @@ export function normalizeProvider(org, isp) {
 export function cityZh(cityEn, cityZhRaw) {
   const zh = cleanGeoText(cityZhRaw, 32);
   if (zh && /[\u3400-\u9fff]/.test(zh)) return zh;
-  return CITY_ZH[String(cityEn || "").trim().toLowerCase()] || zh || "";
+  // No Chinese from the source: use the known-city map, else leave empty.
+  // Never echo the English city into the Chinese field (that made the
+  // card look like the Chinese city had been "translated" to English).
+  return CITY_ZH[String(cityEn || "").trim().toLowerCase()] || "";
 }
 
 // Effective display values: manual override wins, auto lookup fills the rest.
 export function geoView(srv) {
   const g = (srv && typeof srv.ip_geo === "object" && srv.ip_geo) || {};
+  const manualZh = cleanGeoText(srv?.region_zh_manual, 32);
+  // Cached city_zh may be English from an older lookup; re-derive it so
+  // e.g. Slough becomes 斯劳 instead of showing English twice.
+  const autoZh = cityZh(g.city_en, g.city_zh);
+  const autoEn = cleanGeoText(g.city_en, 48);
   return {
     provider: cleanGeoText(srv?.provider_manual, 32) || normalizeProvider(g.provider, ""),
-    region_zh: cleanGeoText(srv?.region_zh_manual, 32) || cleanGeoText(g.city_zh, 32),
-    region_en: cleanGeoText(srv?.region_en_manual, 48) || cleanGeoText(g.city_en, 48),
+    // Hand-typed Chinese region shows exactly as typed and wins alone:
+    // the English region (manual or auto) must not cover/translate it.
+    // English only shows when the Chinese field is left empty (auto
+    // zh+en stacked pill stays for fully automatic regions).
+    region_zh: manualZh || autoZh,
+    region_en: manualZh ? "" : (cleanGeoText(srv?.region_en_manual, 48) || autoEn),
     provider_auto: normalizeProvider(g.provider, ""),
-    region_zh_auto: cleanGeoText(g.city_zh, 32),
-    region_en_auto: cleanGeoText(g.city_en, 48),
+    region_zh_auto: autoZh,
+    region_en_auto: autoEn,
   };
 }
 
@@ -171,7 +201,7 @@ function geoResult(clean, providerRaw, ispRaw, cityRaw, countryRaw, zhRaw = "") 
   const cityEn = cleanGeoText(cityRaw, 48);
   const zhCity = cityZh(cityEn, zhRaw);
   const provider = normalizeProvider(providerRaw, ispRaw);
-  const country = /^[a-z]{2}$/i.test(String(countryRaw || "")) ? String(countryRaw).toLowerCase() : "";
+  const country = normalizeCountryCode(countryRaw);
   if (!provider && !cityEn && !zhCity) return null;
   return { ip: clean, provider, city_zh: zhCity, city_en: cityEn, country, ok: true };
 }

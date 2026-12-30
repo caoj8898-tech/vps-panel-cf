@@ -28,8 +28,8 @@ import { computeQuota, normalizeQuotaSettings } from "./quota.js";
 import { fetchAccountUsage, parseUsage, dueUsageSlot } from "./usage.js";
 import { normalizeDomainReminders, domainReminderView, runDomainReminders, nextCycle, reminderStages, isYmd, beijingParts } from "./domain-reminders.js";
 export { normalizeDomainReminders, domainReminderView, runDomainReminders } from "./domain-reminders.js";
-import { geoView, geoNeedsLookup, lookupIpGeo, cleanIp, cleanGeoText } from "./ip-geo.js";
-export { geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh } from "./ip-geo.js";
+import { geoView, geoNeedsLookup, lookupIpGeo, cleanIp, cleanGeoText, normalizeCountryCode } from "./ip-geo.js";
+export { geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, normalizeCountryCode } from "./ip-geo.js";
 import { normalizeRestock, normalizeRestockPlan, restockView, runRestockTick, fetchStockPage, parsePlanInfo, planInfoFromUrl, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, RESTOCK_MAX_PLANS, RESTOCK_MIN_INTERVAL, RESTOCK_MAX_INTERVAL, RESTOCK_MANUAL_MIN_GAP_SEC } from "./restock.js";
 export { normalizeRestock, restockMessage, runRestockTick, parseStock, parseCoupon, parsePlanInfo, validatePublicUrl, DEFAULT_RESTOCK_PLANS, takeProbeTasks, applyProbeResults, queueProbeTask, queueFetchTask, fetchTaskStage, FETCH_ROTATE_SEC, parsePastedText, classifyPasteLine, parseIpInfo, configMissingFromNote, altFreshness, stockHit } from "./restock.js";
 import { ICON_512_B64, ICON_192_B64, APPLE_TOUCH_ICON_B64, FAVICON_B64 } from "./icons.js";
@@ -815,7 +815,7 @@ export function serverView(srv, st, monthly, sla, nowSec, idx, latestSha = "") {
   const daysLeft = Math.max(0, Math.floor((nextResetTs(srv, nowSec) - nowSec) / 86400));
   return {
     id: srv.id, account_id: accountIdOf(srv), name: String(srv.name || "").trim(), display_name: serverDisplayName(srv), color: SERVER_COLORS[idx % SERVER_COLORS.length],
-    flag: srv.flag || "", country: srv.country || "", tags: srv.tags || [],
+    flag: srv.flag || "", country: normalizeCountryCode(srv.country) || normalizeCountryCode(srv.ip_geo?.country), tags: srv.tags || [],
     ...geoView(srv),
     online: !!(lastTs && nowSec - lastTs <= 150), last_ts: lastTs,
     cpu_model: p.cpu_model || "", os: p.os || srv.os || "",
@@ -858,7 +858,9 @@ async function syncIpGeo(db, servers, nowSec, fetchFn = fetch) {
     try { geo = await lookupIpGeo(ip, fetchFn); } catch { geo = null; }
     srv.ip_geo = geo ? { ...geo, checked_at: nowSec }
       : { ip, provider: "", city_zh: "", city_en: "", country: "", ok: false, checked_at: nowSec };
-    if (geo?.country && !srv.country) srv.country = geo.country;
+    const storedCc = normalizeCountryCode(srv.country);
+    if (storedCc && storedCc !== srv.country) srv.country = storedCc;
+    else if (geo?.country && !srv.country) srv.country = normalizeCountryCode(geo.country);
     await saveServer(db, srv);
   }));
 }
@@ -1176,8 +1178,10 @@ export async function handleReport(db, settings, srv, payload, nowSec, fetchFn =
 
   // Server-blob fields learned from the agent (same as old handle_report).
   let srvChanged = false;
-  const cc = String(payload.country || "").trim().toLowerCase();
-  if (/^[a-z]{2}$/.test(cc) && !srv.country) { srv.country = cc; srvChanged = true; }
+  const cc = normalizeCountryCode(payload.country);
+  const storedCc2 = normalizeCountryCode(srv.country);
+  if (storedCc2 && storedCc2 !== srv.country) { srv.country = storedCc2; srvChanged = true; }
+  else if (cc && !srv.country) { srv.country = cc; srvChanged = true; }
   const osName = String(payload.os || "").trim();
   if (osName && osName !== (srv.os || "")) { srv.os = osName; srvChanged = true; }
   for (const key of ["arch", "virt"]) {
@@ -1392,10 +1396,7 @@ async function handlePair(req, db, settings, nowSec, fetchFn = fetch) {
 function normalizeServerInput(body, existing = {}) {
   const srv = { ...existing };
   if (body.name !== undefined) srv.name = String(body.name ?? "").trim();
-  if (body.country !== undefined) {
-    const cc = String(body.country || "").trim().toLowerCase();
-    srv.country = /^[a-z]{2}$/.test(cc) ? cc : "";
-  }
+  if (body.country !== undefined) srv.country = normalizeCountryCode(body.country);
   if (body.provider_manual !== undefined) srv.provider_manual = cleanGeoText(body.provider_manual, 32);
   if (body.region_zh_manual !== undefined) srv.region_zh_manual = cleanGeoText(body.region_zh_manual, 32);
   if (body.region_en_manual !== undefined) srv.region_en_manual = cleanGeoText(body.region_en_manual, 48);
@@ -1642,6 +1643,7 @@ export async function importData(db, data, nowSec) {
         for (const k of ["provider", "city_zh", "city_en", "country", "ip"]) {
           if (typeof raw.ip_geo[k] === "string") g[k] = raw.ip_geo[k].slice(0, 128);
         }
+        if (g.country) g.country = normalizeCountryCode(g.country);
         if (raw.ip_geo.checked_at !== undefined) g.checked_at = Math.trunc(num(raw.ip_geo.checked_at));
         if (raw.ip_geo.ok !== undefined) g.ok = raw.ip_geo.ok === true;
         if (Object.keys(g).length) srv.ip_geo = g;
@@ -2341,7 +2343,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
           acctCount[k] = (acctCount[k] || 0) + 1;
           acctGb[k] = Math.round(((acctGb[k] || 0) + ownGb[srv.id]) * 100) / 100;
         }
-        return list.map((srv) => ({ ...srv, ...geoView(srv), show_alive: showDays(srv),
+        return list.map((srv) => ({ ...srv, ...geoView(srv), country: normalizeCountryCode(srv.country), show_alive: showDays(srv),
           account_id: accountIdOf(srv), monthly_used_gb: ownGb[srv.id],
           account_count: acctCount[accountIdOf(srv).toLowerCase()] || 1,
           account_used_gb: acctGb[accountIdOf(srv).toLowerCase()] || ownGb[srv.id] }));

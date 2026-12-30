@@ -163,7 +163,7 @@ button:disabled{background:#e9e9ea;color:#a7b0ba;cursor:not-allowed}
 <div class="grid">
 <div><label>ID（英文/数字/-/_，建好后也能改；同账号多台填同一个 ID，靠名称区分）</label><input id="n_id" placeholder="Oracle"></div>
 <div><label>名称（同 ID 多台靠名称区分，如圣何塞01、圣何塞02）</label><input id="n_name" placeholder="圣何塞02"></div>
-<div><label>国家代码（两位，如 us）</label><input id="n_country" maxlength="2"></div>
+<div><label>国家代码（两位，如 us；英国 uk/gb 都行）</label><input id="n_country" maxlength="16"></div>
 <div><label>月流量上限 GB（商家口径，2TB 填 2048，10TB 填 10240，0=不限）</label><input id="n_quota" type="number" step="any" value="0"></div>
 <div><label>计费方式</label><select id="n_mode"><option value="tx">仅出站 (Tx)</option><option value="rx">仅入站 (Rx)</option><option value="both">双向</option><option value="max">双向取大</option></select></div>
 <div><label>每月重置日（1-28）</label><input id="n_reset" type="number" min="1" max="28" value="1"></div>
@@ -443,10 +443,10 @@ function srvForm(s){
  '<div class="srvgroup">基本信息</div>'+
  '<div class="c4 m4"><label>ID（可后期修改；改成已有 ID 就并入那个账号共用额度，只改这台）</label><input id="f_account_'+s.id+'" value="'+esc(s.account_id||s.id)+'"></div>'+
  '<div class="c4 m4"><label>名称（可后期修改，不能和别的机器重名；可留空，只显示服务商）</label><input id="f_name_'+s.id+'" value="'+esc(s.name)+'"></div>'+
- '<div class="c2 m2"><label>国家代码</label><input id="f_country_'+s.id+'" maxlength="2" value="'+esc(s.country||"")+'"></div>'+
+ '<div class="c2 m2"><label>国家代码（uk=英国）</label><input id="f_country_'+s.id+'" maxlength="16" value="'+esc(s.country||"")+'"></div>'+
  '<div class="c6 m6"><label>服务商（留空=按 IP 自动查）</label><input id="f_provider_'+s.id+'" placeholder="'+esc(s.provider_auto||"自动查询")+'" value="'+esc(s.provider_manual||"")+'"></div>'+
- '<div class="c6 m3"><label>地区中文（留空=自动）</label><input id="f_region_zh_'+s.id+'" placeholder="'+esc(s.region_zh_auto||"自动查询")+'" value="'+esc(s.region_zh_manual||"")+'"></div>'+
- '<div class="c6 m3"><label>地区英文（留空=自动）</label><input id="f_region_en_'+s.id+'" placeholder="'+esc(s.region_en_auto||"自动查询")+'" value="'+esc(s.region_en_manual||"")+'"></div>'+
+ '<div class="c6 m3"><label>地区中文（手填优先显示）</label><input id="f_region_zh_'+s.id+'" placeholder="'+esc(s.region_zh_auto||"自动查询")+'" value="'+esc(s.region_zh_manual||"")+'"></div>'+
+ '<div class="c6 m3"><label>地区英文（中文空才显示）</label><input id="f_region_en_'+s.id+'" placeholder="'+esc(s.region_en_auto||"自动查询")+'" value="'+esc(s.region_en_manual||"")+'"></div>'+
  '<div class="srvgroup">流量</div>'+
  '<div class="quotarow"><div class="quotapair">'+
  '<div><label>月流量上限 GB（2TB=2048）</label><input id="f_quota_'+s.id+'" type="number" step="any" value="'+(s.quota_gb||0)+'"></div>'+

@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, restockMessage, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, classifyPasteLine, parsePlanInfo, parseIpInfo, configMissingFromNote, altFreshness, stockHit } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, normalizeCountryCode, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, restockMessage, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, classifyPasteLine, parsePlanInfo, parseIpInfo, configMissingFromNote, altFreshness, stockHit } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -1551,7 +1551,26 @@ async function main() {
       ip_geo: { provider: "Oracle", city_zh: "圣何塞", city_en: "San Jose" } });
     eq(gv.provider, "我的服务商", "manual provider wins");
     eq(gv.region_zh, "凤凰城", "manual region zh wins");
-    eq(gv.region_en, "San Jose", "auto region en fills rest");
+    eq(gv.region_en, "", "manual region zh shows alone, english never covers it");
+    // country alias/case: uk typed for Britain must become gb (flagcdn
+    // has no uk.png; it showed a broken "?"), stored uk fixes on view
+    eq(normalizeCountryCode("uk"), "gb", "uk alias maps to gb");
+    eq(normalizeCountryCode("UK"), "gb", "country code case-insensitive");
+    eq(normalizeCountryCode(" Gb "), "gb", "gb trims and lowercases");
+    eq(normalizeCountryCode("US"), "us", "uppercase us normalizes");
+    eq(normalizeCountryCode("英国"), "gb", "chinese country name maps to gb");
+    eq(normalizeCountryCode("gbr"), "gb", "alpha-3 gbr maps to gb");
+    eq(normalizeCountryCode(""), "", "empty country stays empty");
+    eq(normalizeCountryCode("u1"), "", "invalid country rejected");
+    eq(cityZh("Slough", "Slough"), "斯劳", "slough chinese name, english not echoed as zh");
+    eq(cityZh("Nowhereville", "Nowhereville"), "", "unknown city zh empty not english");
+    const gvUk = geoView({ region_zh_manual: "伦敦", region_en_manual: "Slough",
+      ip_geo: { provider: "Oracle", city_zh: "Slough", city_en: "Slough" } });
+    eq(gvUk.region_zh, "伦敦", "hand-typed chinese city shows as typed");
+    eq(gvUk.region_en, "", "manual english does not cover manual chinese");
+    const gvAuto = geoView({ ip_geo: { provider: "Oracle", city_zh: "Slough", city_en: "Slough" } });
+    eq(gvAuto.region_zh, "斯劳", "cached english city_zh re-derived to chinese");
+    eq(gvAuto.region_en, "Slough", "auto english shows when chinese not hand-typed");
     // integration: existing archive with known IP auto-syncs on /api/state,
     // second view uses cache (no extra lookup), manual override persists
     const envG = makeEnv(); const { auth: authG } = await setupAdmin(envG);
@@ -1576,11 +1595,18 @@ async function main() {
     const dd2b = stG2.json.servers.find((x) => x.id === "dd2");
     eq(dd2b.provider, "手动商", "manual provider shown on card");
     eq(dd2b.region_zh, "圣何塞", "manual region shown on card");
+    eq(dd2b.region_en, "", "manual chinese region alone on card");
+    await req(envG, "/api/settings/servers/dd2", { method: "PUT", headers: authG, body: { country: "UK" } });
+    const stUk = await req(envG, "/api/state", { headers: authG, fetchFn: fetchG });
+    eq(stUk.json.servers.find((x) => x.id === "dd2").country, "gb", "saved UK normalized to gb for flag");
+    const setUk = await req(envG, "/api/settings", { headers: authG, fetchFn: fetchG });
+    eq(setUk.json.servers.find((x) => x.id === "dd2").country, "gb", "settings country shows normalized gb");
     await req(envG, "/api/settings/servers/dd2", { method: "PUT", headers: authG,
       body: { provider_manual: "", region_zh_manual: "", region_en_manual: "" } });
     const stG3 = await req(envG, "/api/state", { headers: authG, fetchFn: fetchG });
     eq(stG3.json.servers.find((x) => x.id === "dd2").provider, "DediRock", "clearing manual restores auto");
     ok(DASHBOARD_HTML.includes("providerPrefix") && DASHBOARD_HTML.includes("regionBadge"), "dashboard provider prefix + region badge");
+    ok(DASHBOARD_HTML.includes('flagCc') && DASHBOARD_HTML.includes('=== "uk" ? "gb"'), "dashboard flag uk alias to gb");
     ok(DASHBOARD_HTML.includes("regionbadge") && DASHBOARD_HTML.includes("flex-direction: column") && DASHBOARD_HTML.includes("rzh") && DASHBOARD_HTML.includes("ren"), "region pill stacked zh over en");
     ok(DASHBOARD_HTML.includes(".regionbadge { margin-left: auto; margin-right: 0;") && DASHBOARD_HTML.includes(".osline .uptime { margin-left: auto;"), "scheme A: region pill first line right, uptime second line right");
     ok(DASHBOARD_HTML.includes(".head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap;") && DASHBOARD_HTML.includes("flex: none; max-width: 100%"), "long provider name wraps region pill instead of truncating");
