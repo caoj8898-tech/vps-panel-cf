@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261230.2", "single VERSION constant is v20261230.2");
+    eq(VERSION, "v20261230.3", "single VERSION constant is v20261230.3");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -2107,6 +2107,134 @@ async function main() {
     eq(rr.json.restock.plans.find((p) => p.id === "seed-gc-az").status, "in",
       "cron restock status persisted");
     eq(rr.json.restock.last_check_at, T0, "cron last check persisted");
+
+    // PickMyVPS real page structure (fetched 2026-12-30): visible 售罄
+    // badge plus stats text containing bare 有货 （有货比例/有货 1%) and
+    // JSON-LD offers. Must read out, not 无法识别.
+    const pickOut = `<html><head><title>GreenCloud BudgetKVMAZ-2 补货 - PickMyVPS</title>
+      <script type="application/ld+json">{"@type":"Product","name":"GreenCloud BudgetKVMAZ-2",
+      "offers":{"@type":"Offer","price":"25.00","priceCurrency":"USD",
+      "availability":"https://schema.org/OutOfStock"}}</script></head><body>
+      <h1>GreenCloud BudgetKVMAZ-2</h1><p>配置 2C / 4G / 35G SSD @ 10Gbps</p>
+      <p>地区 🇺🇸凤凰城 北美</p><h2>价格</h2><p>$25.00 / 年付 ≈ ¥167</p>
+      <p>售罄 上次补货 21 小时前</p><p>通常 18 分钟内售罄 · 近 30 天补 3 次</p>
+      <h2>近 90 天有货比例</h2><p>2026-12-29 有货 1%</p>
+      <h2>补货时段（北京时间）</h2><p>10:00–11:00 3 次</p></body></html>`;
+    eq(parseStock(pickOut, "绿云 BudgetKVMAZ-2"), "out", "pickmyvps sold-out page reads out");
+    const pickOutNoLd = pickOut.replace(/<script[\s\S]*?<\/script>/, "");
+    eq(parseStock(pickOutNoLd, "绿云 BudgetKVMAZ-2"), "out",
+      "pickmyvps sold-out without JSON-LD still out (stats 有货 stripped)");
+    const pickIn = pickOut.replace("OutOfStock", "InStock")
+      .replace("售罄 上次补货 21 小时前", "有货 上次补货 5 分钟前");
+    eq(parseStock(pickIn, "绿云 BudgetKVMAZ-2"), "in", "pickmyvps in-stock page reads in");
+    eq(parseStock(pickIn.replace(/<script[\s\S]*?<\/script>/, ""), "绿云 BudgetKVMAZ-2"),
+      "in", "pickmyvps in-stock badge without JSON-LD reads in");
+
+    // Unseen （新货上架） lifecycle: transition sets unseen, sustained
+    // keeps it, ack clears one by one, sell-out clears, restock re-sets.
+    const cfgU = normalizeRestock({ seeded: true, enabled: true, interval_min: 20,
+      last_check_at: 0, plans: [
+        { id: "u1", name: "绿云 BudgetKVMAZ-2", stock_url: "https://example.com/a",
+          order_url: "https://example.com/a", enabled: true, status: "out" },
+        { id: "u2", name: "绿云 BudgetKVMLA-2", stock_url: "https://example.com/b",
+          order_url: "https://example.com/b", enabled: true, status: "out" }] });
+    let uState = { a: "in", b: "in" };
+    const uFetch = async (url) => new Response(
+      uState[String(url).endsWith("/a") ? "a" : "b"] === "in"
+        ? "<p>Order Now 有货</p>" : uState[String(url).endsWith("/a") ? "a" : "b"] === "out"
+        ? "<p>Out of Stock 售罄</p>" : "<p>???</p>");
+    const uNotify = async () => ({ ok: ["Server酱"], failed: [] });
+    await runRestockTick(cfgU, T0, { fetchFn: uFetch, notifyFn: uNotify });
+    eq(cfgU.plans.filter((p) => p.unseen).length, 2, "restock sets unseen on both plans");
+    await runRestockTick(cfgU, T0 + 20 * 60, { fetchFn: uFetch, notifyFn: uNotify });
+    eq(cfgU.plans.filter((p) => p.unseen).length, 2, "sustained in-stock keeps unseen");
+    // ack via API shape: one acked, other still unseen -> button stays green
+    const envU = makeEnv();
+    const { auth: authU } = await setupAdmin(envU, "UnseenPass1!");
+    await req(envU, "/api/restock", { headers: authU });
+    // seed unseen through a cron round where pickmyvps plans are in stock
+    const uCronFetch = async (url) => String(url).includes("pickmyvps")
+      ? new Response("<p>BudgetKVM 有货 Order Now</p>")
+      : new Response("<p>Out of Stock 售罄</p>");
+    await runCron(envU, T0, uCronFetch);
+    let ru = await req(envU, "/api/restock", { headers: authU });
+    eq(ru.json.restock.unseen_count, 3, "three greencloud restocks unseen");
+    let stU = await req(envU, "/api/state", { headers: authU });
+    eq(stU.json.restock_unseen, 3, "home state carries unseen count for green button");
+    ru = await req(envU, "/api/restock", { method: "POST", headers: authU,
+      body: { action: "ack_plan", id: "seed-gc-az" } });
+    eq(ru.json.restock.unseen_count, 2, "ack one plan: others still unseen");
+    eq(ru.json.restock.plans.find((p) => p.id === "seed-gc-az").unseen, false,
+      "acked plan marker cleared");
+    ru = await req(envU, "/api/restock", { headers: authU }); // refresh / other device
+    eq(ru.json.restock.unseen_count, 2, "unseen persists across reload (server-side)");
+    await req(envU, "/api/restock", { method: "POST", headers: authU,
+      body: { action: "ack_plan", id: "seed-gc-la" } });
+    ru = await req(envU, "/api/restock", { method: "POST", headers: authU,
+      body: { action: "ack_plan", id: "seed-gc-sjc" } });
+    eq(ru.json.restock.unseen_count, 0, "all acked: button back to normal");
+    stU = await req(envU, "/api/state", { headers: authU });
+    eq(stU.json.restock_unseen, 0, "home state unseen cleared after all acked");
+    // sell-out clears unseen; restock again re-sets it
+    uState = { a: "out", b: "in" };
+    await runRestockTick(cfgU, T0 + 40 * 60, { fetchFn: uFetch, notifyFn: uNotify });
+    eq(cfgU.plans[0].unseen, false, "sell-out clears unseen");
+    eq(cfgU.plans[1].unseen, true, "other plan unseen untouched");
+    uState = { a: "in", b: "in" };
+    await runRestockTick(cfgU, T0 + 60 * 60, { fetchFn: uFetch, notifyFn: uNotify });
+    eq(cfgU.plans[0].unseen, true, "restock again re-sets unseen");
+
+    // 无法识别 reasons: blocked vs no marker, cleared on clean verdict.
+    const cfgE = normalizeRestock({ seeded: true, enabled: true, interval_min: 20,
+      last_check_at: 0, plans: [{ id: "e1", name: "绿云 BudgetKVMAZ-2",
+        stock_url: "https://example.com/stock", order_url: "https://example.com/stock",
+        enabled: true, status: "out" }] });
+    await runRestockTick(cfgE, T0, { fetchFn: async () => new Response("cf", { status: 403 }),
+      notifyFn: uNotify });
+    eq(cfgE.plans[0].last_result, "unknown", "blocked page unknown");
+    ok(cfgE.plans[0].last_error.includes("被拦截") && cfgE.plans[0].last_error.includes("403"),
+      "blocked reason shown", cfgE.plans[0].last_error);
+    await runRestockTick(cfgE, T0 + 20 * 60,
+      { fetchFn: async () => new Response("<p>hello</p>"), notifyFn: uNotify });
+    eq(cfgE.plans[0].last_error, "页面无库存标记", "no-marker reason shown");
+    await runRestockTick(cfgE, T0 + 40 * 60,
+      { fetchFn: async () => new Response(pickOut), notifyFn: uNotify });
+    eq(cfgE.plans[0].last_result, "out", "pickmyvps fixture verdict out in tick");
+    eq(cfgE.plans[0].last_error, "", "clean verdict clears reason");
+
+    // Edit plan: prefill is UI-side; API update saves, address change
+    // resets verdict/unseen/stale coupon, refetch coupon kept.
+    ok(DASHBOARD_HTML.includes("openRestockEdit") && DASHBOARD_HTML.includes("编辑盯货套餐")
+      && DASHBOARD_HTML.includes("保存修改"), "edit form present");
+    ok(DASHBOARD_HTML.includes("event.stopPropagation();deleteRestockPlan")
+      && DASHBOARD_HTML.includes("event.stopPropagation();ackRestockPlan"),
+      "delete/marker clicks do not open edit");
+    let re2 = await req(envU, "/api/restock", { method: "POST", headers: authU, body: {
+      action: "update_plan", id: "seed-gc-az", name: "绿云凤凰城改名", note: "凤凰城 · 2核4G",
+      price: 26, stock_url: "https://stock.pickmyvps.com/store/greencloud/budgetkvmaz-2-wo17t2h5c7",
+      order_url: "https://greencloudvps.com/billing/store/budget-kvm-sale",
+      status: "out", coupon: "", coupon_note: "" } });
+    const edited = re2.json.restock.plans.find((p) => p.id === "seed-gc-az");
+    eq(edited.name, "绿云凤凰城改名", "edit save: name updated in list");
+    eq(edited.price, 26, "edit save: price updated");
+    eq(edited.status, "out", "edit save: status from form");
+    re2 = await req(envU, "/api/restock", { method: "POST", headers: authU, body: {
+      action: "update_plan", id: "seed-gc-az", name: "绿云凤凰城改名", note: "凤凰城",
+      price: 25, stock_url: "https://example.com/new-stock",
+      order_url: "https://example.com/order", coupon: "", coupon_note: "" } });
+    const moved = re2.json.restock.plans.find((p) => p.id === "seed-gc-az");
+    eq(moved.stock_url, "https://example.com/new-stock", "edit save: new address");
+    eq(moved.status, "unknown", "address change: verdict reset for new page");
+    eq(moved.unseen, false, "address change: unseen cleared");
+    // UI anchors: normal colour = 排序 colour, green unseen, mobile row 2
+    ok(DASHBOARD_HTML.includes(".restockbtn { float: right; margin-right: 6px; font-size: 13px; color: #3a7cc0; background: #fff; border: 1px solid #c9d8e6;"),
+      "restock button normal colour matches sort button");
+    ok(DASHBOARD_HTML.includes(".restockbtn.unseen { background: #30d158"),
+      "restock button green when unseen");
+    ok(DASHBOARD_HTML.includes("h1 .restockbtn { position: absolute; right: 0; top: 36px;"),
+      "mobile restock button on second row");
+    ok(DASHBOARD_HTML.includes("🟢 新货上架 · 点我确认"), "new-stock marker present");
+    ok(DASHBOARD_HTML.includes("p.last_error"), "unknown reason rendered beside status");
 
     // Backup export/import carries restock.
     const expR = await req(envR, "/api/settings/export", { headers: authR });

@@ -74,6 +74,13 @@ export function normalizeRestockPlan(p) {
     coupon: cleanText(p.coupon, 64),
     coupon_note: cleanText(p.coupon_note, 200),
     coupon_at: Math.max(0, Math.trunc(Number(p.coupon_at) || 0)),
+    // unseen: restocked and not yet acknowledged by tapping the plan's
+    // 新货上架 marker. Stored server-side so the green home button and
+    // the marker survive refresh and match across phone/desktop.
+    unseen: p.unseen === true,
+    // last_error: short human reason shown beside 无法识别 (blocked /
+    // no stock marker / fetch failure), cleared on a clean verdict.
+    last_error: cleanText(p.last_error, 80),
   };
 }
 
@@ -112,7 +119,8 @@ export function restockView(cfg, nowSec) {
   const next = cfg.enabled && cfg.last_check_at
     ? cfg.last_check_at + cfg.interval_min * 60
     : (cfg.enabled ? nowSec : 0);
-  return { ...cfg, next_check_at: next, max_plans: RESTOCK_MAX_PLANS };
+  return { ...cfg, next_check_at: next, max_plans: RESTOCK_MAX_PLANS,
+    unseen_count: cfg.plans.filter((p) => p.unseen).length };
 }
 
 export function beijingStamp(nowSec) {
@@ -167,7 +175,11 @@ export async function fetchStockPage(fetchFn, rawUrl) {
       try {
         r = await fetchFn(url, {
           method: "GET", redirect: "manual",
-          headers: { "User-Agent": "Mozilla/5.0 (compatible; vps-panel-cf restock check)", Accept: "text/html,*/*" },
+          headers: {
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+            Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+          },
           ...(ctrl ? { signal: ctrl.signal } : {}),
         });
       } finally { if (timer) clearTimeout(timer); }
@@ -186,8 +198,12 @@ export async function fetchStockPage(fetchFn, rawUrl) {
       url = v.url;
       continue;
     }
-    if (status < 200 || status >= 300)
-      return { ok: false, error: `页面返回 ${status || "未知状态"}`, text: "", final_url: url };
+    if (status < 200 || status >= 300) {
+      const blocked = [401, 403, 429, 503].includes(status);
+      return { ok: false, status,
+        error: blocked ? `页面被拦截（${status}）` : `页面返回 ${status || "未知状态"}`,
+        text: "", final_url: url };
+    }
     let text = "";
     try {
       if (r.body && typeof r.body.getReader === "function") {
@@ -246,7 +262,18 @@ function markerVerdict(text) {
 // on the page (store list pages carry many plans), judge by the text
 // window around it; otherwise judge the whole page.
 export function parseStock(html, planName = "") {
-  const text = htmlToText(html);
+  const raw = String(html || "");
+  // Structured data first: PickMyVPS (and WHMCS-style stores) embed
+  // JSON-LD Product.offers.availability; it is unambiguous where the
+  // visible text also carries stats like 近90天有货比例 / 上次补货，
+  // whose bare 有货 used to poison the marker scan into 无法识别.
+  const availM = raw.match(/"availability"\s*:\s*"[^"]*?(OutOfStock|SoldOut|InStock|PreOrder)"/i)
+    || raw.match(/availability[^<]{0,40}?(OutOfStock|SoldOut|InStock)/i);
+  if (availM) return /instock|preorder/i.test(availM[1]) ? "in" : "out";
+  const text = htmlToText(raw)
+    .replace(/有货\s*(比例|时段|率)/g, " ")
+    .replace(/有货\s*\d+(\.\d+)?\s*%/g, " ")
+    .replace(/(上次|最近|补货)(补货|历史|记录|时段)/g, " ");
   if (!text) return "unknown";
   const tokens = String(planName || "").split(/[\s·]+/)
     .filter((w) => /[A-Za-z]/.test(w) && /\d/.test(w) && w.length >= 4);
@@ -394,13 +421,22 @@ export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn }) {
     checked++;
     const page = await fetchStockPage(fetchFn, plan.stock_url);
     plan.last_checked_at = nowSec;
-    if (!page.ok) { plan.last_result = "unknown"; continue; }
+    if (!page.ok) {
+      plan.last_result = "unknown";
+      plan.last_error = page.error || "抓取失败";
+      continue;
+    }
     const verdict = parseStock(page.text, plan.name);
     plan.last_result = verdict;
-    if (verdict === "unknown") continue; // keep prior status, never false-alert
-    if (verdict === "out") { plan.status = "out"; continue; }
+    if (verdict === "unknown") {
+      plan.last_error = "页面无库存标记";
+      continue; // keep prior status, never false-alert
+    }
+    plan.last_error = "";
+    if (verdict === "out") { plan.status = "out"; plan.unseen = false; continue; }
     // verdict === "in"
-    if (plan.status === "in") continue; // sustained stock: no repeat
+    if (plan.status === "in") continue; // sustained stock: no repeat, unseen kept until acked
+    plan.unseen = true; // green button + 新货上架 marker until tapped
     // Restock transition: this is coupon-search moment #2.
     let coupon = parseCoupon(page.text);
     if (!coupon.code && plan.order_url && plan.order_url !== plan.stock_url) {

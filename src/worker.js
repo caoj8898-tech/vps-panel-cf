@@ -882,7 +882,7 @@ async function statePayload(db, settings, nowSec, fetchFn = fetch) {
   if (monitor.paused) for (const v of views) { v.online = false; v.paused = true; }
   const events = ((await db.prepare("SELECT ts, server_id, kind, text FROM events ORDER BY ts DESC, id DESC LIMIT 30").all()).results || []);
   const pairing = monitor.paused ? [] : ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts LIMIT 50").all()).results || []);
-  return { servers: views, events, pairing, quota, monitor, domain_reminder_enabled: domainRemindersOf(settings).enabled, group_labels: groupLabelsOf(settings), home_groups: homeGroupsOf(settings) };
+  return { servers: views, events, pairing, quota, monitor, domain_reminder_enabled: domainRemindersOf(settings).enabled, restock_unseen: restockOf(settings).plans.filter((p) => p.unseen).length, group_labels: groupLabelsOf(settings), home_groups: homeGroupsOf(settings) };
 }
 
 // ---------- history / compare ----------
@@ -2429,6 +2429,12 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
       if (!plan) return json({ error: "套餐不存在" }, 404);
       if (typeof data.enabled !== "boolean") return json({ error: "enabled 必须是 true 或 false" }, 400);
       plan.enabled = data.enabled; // only this plan; others untouched
+    } else if (action === "ack_plan") {
+      // Tapping a plan's 新货上架 marker acknowledges that one plan;
+      // the home button stays green until every unseen plan is acked.
+      const plan = findPlan();
+      if (!plan) return json({ error: "套餐不存在" }, 404);
+      plan.unseen = false;
     } else if (action === "delete_plan") {
       const plan = findPlan();
       if (!plan) return json({ error: "套餐不存在" }, 404);
@@ -2459,10 +2465,23 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
       } else {
         const plan = findPlan();
         if (!plan) return json({ error: "套餐不存在" }, 404);
+        const addrChanged = stockV.url !== plan.stock_url;
+        const couponIn = data.coupon !== undefined ? String(data.coupon || "") : plan.coupon;
         const merged = normalizeRestockPlan({ ...plan, name: data.name, note: data.note,
           price: data.price, stock_url: stockV.url, order_url: orderUrl,
-          coupon: data.coupon !== undefined ? data.coupon : plan.coupon,
-          coupon_note: data.coupon_note !== undefined ? data.coupon_note : plan.coupon_note });
+          // New address: verdict judged from the new page next round,
+          // old 新货 marker cleared, and a coupon carried over unchanged
+          // from the old page is stale (re-searched on auto-fetch).
+          ...(addrChanged ? { status: ["in", "out"].includes(data.status) ? data.status : "unknown",
+            last_result: ["in", "out"].includes(data.status) ? data.status : "",
+            last_error: "", unseen: false,
+            coupon: couponIn === plan.coupon ? "" : couponIn,
+            coupon_note: couponIn === plan.coupon ? "" : (data.coupon_note ?? plan.coupon_note),
+            coupon_at: couponIn === plan.coupon ? 0 : nowSec } : {
+            coupon: couponIn,
+            coupon_note: data.coupon_note !== undefined ? data.coupon_note : plan.coupon_note,
+            ...(["in", "out"].includes(data.status)
+              ? { status: data.status, last_result: data.status, last_error: "" } : {}) }) });
         if (!merged) return json({ error: "套餐信息不完整" }, 400);
         Object.assign(plan, merged);
       }
