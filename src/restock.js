@@ -591,6 +591,26 @@ export function parseIpInfo(text) {
   return bits;
 }
 
+// Required config items (Alex 2026-12-30): CPU, RAM, disk,
+// bandwidth (port speed), monthly traffic must all be in the
+// config note; IP info is fill-if-stated, not required. After
+// auto-fetch/paste the banner names what is missing; saving with
+// a missing item asks for confirmation, never hard-blocks.
+export function configMissingFromNote(note) {
+  const t = String(note || "");
+  const miss = [];
+  if (!/\d+\s*(?:核|vCPU|vCore|CPU|cores?)\b/i.test(t) && !/\d+C\d+G/i.test(t)) miss.push("CPU");
+  if (!/核\s*\d+(?:\.\d+)?\s*G/i.test(t) && !/\d+C\d+G/i.test(t)
+    && !/\d+(?:\.\d+)?\s*G(?:B)?\s*(?:内存|RAM|Memory)/i.test(t)
+    && !/(?:内存|RAM|Memory)\s*[:：]?\s*\d/i.test(t)) miss.push("内存");
+  if (!/\d+\s*G(?:B)?[^·]{0,10}(?:SSD|NVMe|固态硬盘|硬盘|磁盘|Disk|Storage)/i.test(t)
+    && !/(?:SSD|NVMe|固态硬盘|硬盘|磁盘|Disk|Storage)[^·]{0,10}\d/i.test(t)) miss.push("磁盘");
+  if (!/Gbps|Mbps|带宽|端口/i.test(t)) miss.push("带宽");
+  if (!/\d+(?:\.\d+)?\s*(?:TB|GB)\s*(?:\/\s*月|月|流量|Bandwidth|Transfer)/i.test(t)
+    && !/月流量|流量\s*[:：]?\s*\d/i.test(t)) miss.push("月流量");
+  return miss;
+}
+
 // Best-effort auto-fill from a stock/plan page. Every field is editable
 // afterwards; missing fields are reported by name so the UI can say
 // exactly what was not fetched instead of silently leaving blanks.
@@ -687,11 +707,15 @@ export function parsePlanInfo(html, pageUrl = "") {
   }
   if (!name) missing.push("套餐名");
 
+  const missing_config = [
+    !cpu && "CPU", !ram && "内存", !disk && "磁盘",
+    !port && "带宽", !bw && "月流量",
+  ].filter(Boolean);
   const status = parseStock(raw, name);
   if (status === "unknown") missing.push("当前库存");
   const coupon = parseCoupon(raw);
   return {
-    name, name_note, note, price, status,
+    name, name_note, note, price, status, missing_config,
     coupon: coupon.code, coupon_note: coupon.note,
     order_url: pageUrl || "",
     missing,
@@ -859,6 +883,7 @@ export function parsePastedText(rawText, pageUrl = "") {
       info.name_note = "套餐名是按商家+机房组装的，可改";
     } else info.name = "";
   }
+  info.missing_config = configMissingFromNote(info.note);
   info.missing = [];
   if (!info.name) info.missing.push("套餐名");
   if (!info.note) info.missing.push("机房/配置说明");

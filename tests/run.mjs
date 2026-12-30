@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, classifyPasteLine, parsePlanInfo, parseIpInfo, altFreshness, stockHit } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, classifyPasteLine, parsePlanInfo, parseIpInfo, configMissingFromNote, altFreshness, stockHit } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -2167,6 +2167,50 @@ async function main() {
     eq(parseIpInfo("2x IPv4 IPv6 supported").join(","), "2个IPv4,有IPv6", "ipv4 digit not read as ipv6 count");
     eq(parseIpInfo("IPv6").length, 0, "bare IPv6 mention not guessed");
     eq(parseIpInfo("2 CPU cores 4 GB RAM").length, 0, "no IP mention -> empty");
+    // Required config items (Alex 2026-12-30): CPU/内存/磁盘/带宽/
+    // 月流量 must all be present; banner names missing, save asks
+    // confirm once, IP info not required.
+    eq(parsePlanInfo("<h1>X VPS</h1><p>Los Angeles 2 CPU cores 4 GB RAM 35 GB SSD 4 TB Bandwidth $25/year</p>")
+      .missing_config.join(","), "带宽", "fetch missing_config names bandwidth");
+    eq(pInfo2.missing_config.length, 0, "dedirock paste config complete");
+    eq(configMissingFromNote("洛杉矶 · 1核1G · 4TB/月").join(","), "磁盘,带宽",
+      "note missing disk+bandwidth named");
+    eq(configMissingFromNote("洛杉矶 · 2核4G · 35G SSD · 4TB/月 · 1Gbps端口").length, 0,
+      "complete note no missing (IP not required)");
+    ok(DASHBOARD_HTML.includes("配置缺必填项") && DASHBOARD_HTML.includes("再点一次保存确认"),
+      "banner + save confirm wording present");
+    {
+      const grabFn2 = (name) => {
+        const i = DASHBOARD_HTML.indexOf("function " + name);
+        let d = 0; const j = DASHBOARD_HTML.indexOf("{", i);
+        for (let k = j; k < DASHBOARD_HTML.length; k++) {
+          if (DASHBOARD_HTML[k] === "{") d++;
+          if (DASHBOARD_HTML[k] === "}") { d--; if (!d) return DASHBOARD_HTML.slice(i, k + 1); }
+        }
+        return "";
+      };
+      const els2 = { rStockUrl: { value: "https://example.com/plan" }, rName: { value: "X VPS" },
+        rNote: { value: "洛杉矶 · 1核1G · 4TB/月", classList: { add() {} }, focus() {}, scrollIntoView() {} },
+        rPrice: { value: "18.28" }, rStatus: { value: "in" }, rCoupon: { value: "" }, rOrderUrl: { value: "" } };
+      let posted = 0;
+      const sb2 = {
+        restockAdd: { id: "", msg: "", msgOk: true, coupon_note: "" },
+        document: { getElementById: (id) => els2[id] || null },
+        renderRestockAdd: () => {}, syncRestockForm: () => {},
+        rPost: async () => { posted++; return { restock: {} }; },
+        applyRestock: () => {},
+      };
+      sb2.rField = (id) => els2[id] ? String(els2[id].value).trim() : "";
+      const code2 = ["rConfigMissing", "saveRestockAdd"].map(grabFn2).join("\n");
+      const fe2 = new Function("sandbox",
+        "with (sandbox) { " + code2 + "; return { saveRestockAdd, rConfigMissing }; }")(sb2);
+      eq(fe2.rConfigMissing(els2.rNote.value).join(","), "磁盘,带宽", "frontend checker same verdict");
+      fe2.saveRestockAdd();
+      eq(posted, 0, "save with missing config asks first, not posted");
+      ok(sb2.restockAdd.msg.includes("配置缺必填项：磁盘、带宽"), "save warning names missing items");
+      fe2.saveRestockAdd();
+      eq(posted, 1, "second save click confirms and posts (not hard-blocked)");
+    }
     eq(parseStock("<p>总计 每年18.28美元</p><button>登录部署</button>"), "in",
       "deploy page verdict in");
     eq(parseStock("<p>售罄 总计 每年18.28美元</p><button>登录部署</button>"), "out",
@@ -2260,7 +2304,7 @@ async function main() {
         fetch: async () => ({ json: async () => ({ ok: true, info: parsePastedText(ccText, ccUrl) }) }),
       };
       sandbox.rField = (id) => els[id] ? els[id].value.trim() : "";
-      const code = ["syncRestockForm", "parsePastedRestock", "rIsLabelName", "applyFetchInfo"]
+      const code = ["syncRestockForm", "parsePastedRestock", "rIsLabelName", "rConfigMissing", "applyFetchInfo"]
         .map(grabFn).join("\n");
       ok(code.includes("rIsLabelName") && code.includes("/api/restock/parse-text"),
         "frontend paste functions extracted from served HTML");
