@@ -30,8 +30,8 @@ import { normalizeDomainReminders, domainReminderView, runDomainReminders, nextC
 export { normalizeDomainReminders, domainReminderView, runDomainReminders } from "./domain-reminders.js";
 import { geoView, geoNeedsLookup, lookupIpGeo, cleanIp, cleanGeoText } from "./ip-geo.js";
 export { geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh } from "./ip-geo.js";
-import { normalizeRestock, normalizeRestockPlan, restockView, runRestockTick, fetchStockPage, parsePlanInfo, planInfoFromUrl, validatePublicUrl, takeProbeTasks, applyProbeResults, RESTOCK_MAX_PLANS, RESTOCK_MIN_INTERVAL, RESTOCK_MAX_INTERVAL, RESTOCK_MANUAL_MIN_GAP_SEC } from "./restock.js";
-export { normalizeRestock, runRestockTick, parseStock, parseCoupon, parsePlanInfo, validatePublicUrl, DEFAULT_RESTOCK_PLANS, takeProbeTasks, applyProbeResults, queueProbeTask, altFreshness, stockHit } from "./restock.js";
+import { normalizeRestock, normalizeRestockPlan, restockView, runRestockTick, fetchStockPage, parsePlanInfo, planInfoFromUrl, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, RESTOCK_MAX_PLANS, RESTOCK_MIN_INTERVAL, RESTOCK_MAX_INTERVAL, RESTOCK_MANUAL_MIN_GAP_SEC } from "./restock.js";
+export { normalizeRestock, runRestockTick, parseStock, parseCoupon, parsePlanInfo, validatePublicUrl, DEFAULT_RESTOCK_PLANS, takeProbeTasks, applyProbeResults, queueProbeTask, queueFetchTask, altFreshness, stockHit } from "./restock.js";
 import { ICON_512_B64, ICON_192_B64, APPLE_TOUCH_ICON_B64, FAVICON_B64 } from "./icons.js";
 export { VERSION };
 
@@ -1277,7 +1277,7 @@ export async function handleReport(db, settings, srv, payload, nowSec, fetchFn =
         },
       });
     }
-    if (cfg.enabled) restockProbe = takeProbeTasks(cfg, srv.id, nowSec);
+    restockProbe = takeProbeTasks(cfg, srv.id, nowSec); // plan tasks only exist when enabled; fetch tasks always
     if (JSON.stringify(cfg) !== beforeProbe) {
       settings.restock = JSON.stringify(cfg);
       await setSetting(db, "restock", settings.restock);
@@ -2478,6 +2478,19 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
   if (path === "/api/restock" && method === "GET") {
     return json({ ok: true, restock: restockView(restockOf(settings), nowSec) });
   }
+  if (path === "/api/restock/fetch-info" && method === "GET") {
+    const nonce = url.searchParams.get("nonce") || "";
+    const cfg = restockOf(settings);
+    const task = (cfg.fetch_tasks || []).find((t) => t.nonce === nonce);
+    if (!task) return json({ ok: false, error: "探针代抓任务已过期，重新点自动获取" }, 404);
+    if (!task.result) return json({ ok: false, pending: true });
+    cfg.fetch_tasks = cfg.fetch_tasks.filter((t) => t !== task);
+    settings.restock = JSON.stringify(cfg);
+    await setSetting(db, "restock", settings.restock);
+    return json(task.result.ok
+      ? { ok: true, info: task.result.info }
+      : { ok: false, error: task.result.error });
+  }
   if (path === "/api/restock/fetch-info" && method === "POST") {
     // Add-time auto-fetch: coupon-search moment #1. Fills name/note/
     // price/status/coupon from the pasted stock page; every field stays
@@ -2493,9 +2506,23 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
       if (!slug.name) missing.push("套餐名");
       if (!slug.note) missing.push("机房/配置说明");
       missing.push("价格", "当前库存");
-      return json({ ok: false, error: page.error + "，已按地址先填能填的，其余手动补",
-        info: { name: slug.name, note: slug.note, price: null, status: "unknown",
-          coupon: "", coupon_note: "", order_url: v.url, missing } });
+      const info = { name: slug.name, note: slug.note, price: null, status: "unknown",
+        coupon: "", coupon_note: "", order_url: v.url, missing };
+      // Double fallback: Worker walled -> a probe agent fetches the
+      // exact pasted page and returns it for parsing; form polls.
+      let probeOnline = false;
+      try {
+        const st = await db.prepare("SELECT MAX(last_ts) AS m FROM state").first();
+        probeOnline = num(st?.m) > 0 && nowSec - num(st.m) < 180;
+      } catch { }
+      if (!probeOnline)
+        return json({ ok: false, error: page.error + "，且无在线探针可代抓，已按地址先填能填的，其余手动补", info });
+      const cfg = restockOf(settings);
+      const task = queueFetchTask(cfg, v.url, nowSec);
+      settings.restock = JSON.stringify(cfg);
+      await setSetting(db, "restock", settings.restock);
+      return json({ ok: false, pending: true, nonce: task.nonce,
+        error: page.error + "，已下发探针代抓这个页面，稍等自动填", info });
     }
     const info = parsePlanInfo(page.text, page.final_url || v.url);
     return json({ ok: true, info });

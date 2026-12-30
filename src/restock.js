@@ -157,6 +157,24 @@ export function normalizeRestock(raw) {
     last_check_at: Math.max(0, Math.trunc(Number(v.last_check_at) || 0)),
     last_manual_check_at: Math.max(0, Math.trunc(Number(v.last_manual_check_at) || 0)),
     probe_tasks: probeTasks,
+    // fetch_tasks: add-time auto-fetch double fallback. When the
+    // Worker itself is walled from a pasted address, a probe agent
+    // fetches that exact page and returns it for parsePlanInfo; the
+    // form polls by nonce. Short-lived, capped, result kept only
+    // until the form reads it / it expires.
+    fetch_tasks: (Array.isArray(v.fetch_tasks) ? v.fetch_tasks : [])
+      .map((t) => {
+        if (!t || typeof t !== "object") return null;
+        const url = cleanText(t.url, 600), nonce = cleanText(t.nonce, 64);
+        if (!nonce || !validatePublicUrl(url).ok) return null;
+        return { url, nonce,
+          queued_at: Math.max(0, Math.trunc(Number(t.queued_at) || 0)),
+          assigned_to: cleanText(t.assigned_to, 64),
+          assigned_at: Math.max(0, Math.trunc(Number(t.assigned_at) || 0)),
+          tried: (Array.isArray(t.tried) ? t.tried : [])
+            .map((x) => cleanText(x, 64)).filter(Boolean).slice(0, 8),
+          result: t.result && typeof t.result === "object" ? t.result : null };
+      }).filter(Boolean).slice(0, 4),
     plans,
   };
 }
@@ -316,7 +334,7 @@ export function htmlToText(html) {
     .replace(/\s+/g, " ").trim();
 }
 
-const OUT_MARKERS = ["out of stock", "sold out", "0 available", "售罄", "缺货", "已售完", "无货", "暂时无货"];
+const OUT_MARKERS = ["out of stock", "sold out", "0 available", "0 个可用", "0个可用", "售罄", "缺货", "已售完", "无货", "暂时无货"];
 // WHMCS cart-add pages (RackNerd/GreenCloud order links) show no
 // "Order Now" when in stock: they show the configure form instead
 // (billing cycle / hostname / root password), while sold out shows
@@ -327,7 +345,7 @@ const IN_MARKERS = ["add to cart", "order now", "in stock", "有货", "立即购
 
 function markerVerdict(text) {
   const t = text.toLowerCase();
-  const avail = t.match(/\b([1-9]\d*)\s*available\b/);
+  const avail = t.match(/\b([1-9]\d*)\s*available\b/) || t.match(/([1-9]\d*)\s*个可用/);
   const hasOut = OUT_MARKERS.some((m) => t.includes(m));
   const hasIn = !!avail || IN_MARKERS.some((m) => t.includes(m));
   if (hasOut && !hasIn) return "out";
@@ -393,7 +411,7 @@ export function parseStock(html, planName = "") {
       return { after, before };
     };
     const inD = dists(IN_MARKERS), outD = dists(OUT_MARKERS);
-    for (const m of wl.matchAll(/\b[1-9]\d*\s*available\b/g))
+    for (const m of wl.matchAll(/\b[1-9]\d*\s*available\b|[1-9]\d*\s*个可用/g))
       (m.index >= at ? inD.after : inD.before).push(Math.abs(m.index - at));
     const pick = (d, useAfter) => {
       const arr = useAfter ? d.after : d.before;
@@ -496,18 +514,23 @@ export function parsePlanInfo(html, pageUrl = "") {
 
   let price = null;
   const annual = text.match(/\$\s*(\d+(?:\.\d{1,2})?)\s*(?:USD)?\s*(?:\/|per\s+)?\s*(?:year|yr|annually|annual|年)/i)
-    || text.match(/(?:year|annually|annual|年付)[^$]{0,30}\$\s*(\d+(?:\.\d{1,2})?)/i);
-  const anyPrice = text.match(/\$\s*(\d+(?:\.\d{1,2})?)/);
+    || text.match(/(?:year|annually|annual|年付)[^$]{0,30}\$\s*(\d+(?:\.\d{1,2})?)/i)
+    // Chinese storefronts (Dedirock zh): 每年起价 12.88 美元 / 起价 X 美元
+    || text.match(/(?:每年|年付|每年起价|起价)[^0-9]{0,12}(\d+(?:\.\d{1,2})?)\s*(?:美元|USD)/)
+    || text.match(/(\d+(?:\.\d{1,2})?)\s*美元\s*(?:\/|每)?\s*年/);
+  const anyPrice = text.match(/\$\s*(\d+(?:\.\d{1,2})?)/)
+    || text.match(/(\d+(?:\.\d{1,2})?)\s*美元/);
   if (annual) price = cleanPrice(annual[1]);
   else if (anyPrice) price = cleanPrice(anyPrice[1]);
   if (price === null) missing.push("价格");
 
   const bits = [];
   for (const [zh, re] of LOCATIONS) if (re.test(text)) { bits.push(zh); break; }
-  const cpu = text.match(/(\d+)\s*(?:cores?|vCPU|核)/i);
+  const cpu = text.match(/(\d+)\s*(?:cores?|vCPU|vCore|核)/i);
   const ram = text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)\s*(?:RAM|内存|Memory)?\b/i);
   const disk = text.match(/(\d+)\s*GB\s*(?:SSD|NVMe|Disk|硬盘|存储)/i);
-  const bw = text.match(/(\d+(?:\.\d+)?)\s*(TB|GB)\s*(?:Bandwidth|Transfer|流量|\/\s*月|monthly)/i);
+  const bw = text.match(/(\d+(?:\.\d+)?)\s*(TB|GB)\s*(?:Bandwidth|Transfer|流量|\/\s*月|monthly)/i)
+    || text.match(/(\d+(?:\.\d+)?)\s*(TB)\b/i);
   if (cpu && ram) bits.push(`${cpu[1]}核${ram[1]}G`);
   else if (cpu) bits.push(`${cpu[1]}核`);
   else if (ram) bits.push(`${ram[1]}G内存`);
@@ -604,6 +627,20 @@ export function queueProbeTask(cfg, plan, nowSec) {
   return task;
 }
 
+// Add-time auto-fetch, second layer: queue one pasted address for a
+// probe agent to fetch when the Worker itself was walled. Same narrow
+// boundary as plan probe tasks: only this exact public URL the admin
+// just pasted, result must match the nonce.
+export function queueFetchTask(cfg, url, nowSec) {
+  cfg.fetch_tasks = (cfg.fetch_tasks || [])
+    .filter((t) => nowSec - t.queued_at <= 900 && t.url !== url);
+  const task = { url, nonce: `fetch-${nowSec}-${Math.random().toString(36).slice(2, 10)}`,
+    queued_at: nowSec, assigned_to: "", assigned_at: 0, tried: [], result: null };
+  cfg.fetch_tasks.push(task);
+  cfg.fetch_tasks = cfg.fetch_tasks.slice(-4);
+  return task;
+}
+
 // Tasks a reporting agent may take: unassigned, assigned to itself, or
 // assignment stale (>10 min, agent may have died). Assigning records
 // the taker so two agents do not fetch the same plan in one round.
@@ -617,6 +654,17 @@ export function takeProbeTasks(cfg, serverId, nowSec) {
     out.push({ plan_id: t.plan_id, name: t.name || "", urls: t.urls, nonce: t.nonce });
   }
   cfg.probe_tasks = (cfg.probe_tasks || []).filter((t) => nowSec - t.queued_at <= 3600);
+  // Fetch tasks ride the same channel (kind:"fetch": agent returns the
+  // page head verbatim instead of keyword snippets, so parsePlanInfo
+  // can read title/price/config). One probe at a time, rotate on fail.
+  for (const t of cfg.fetch_tasks || []) {
+    if (t.result || nowSec - t.queued_at > 900) continue;
+    if ((t.tried || []).includes(serverId)) continue;
+    if (t.assigned_to && t.assigned_to !== serverId && nowSec - t.assigned_at < 180) continue;
+    t.assigned_to = serverId; t.assigned_at = nowSec;
+    out.push({ plan_id: "fetch", kind: "fetch", name: "", urls: [t.url], nonce: t.nonce });
+  }
+  cfg.fetch_tasks = (cfg.fetch_tasks || []).filter((t) => nowSec - t.queued_at <= 900);
   return out.slice(0, RESTOCK_MAX_PLANS);
 }
 
@@ -629,6 +677,24 @@ export async function applyProbeResults(cfg, results, nowSec, { notifyFn, persis
   let applied = 0;
   for (const r of Array.isArray(results) ? results.slice(0, RESTOCK_MAX_PLANS) : []) {
     if (!r || typeof r !== "object") continue;
+    const fetchTask = (cfg.fetch_tasks || []).find((t) => t.nonce === String(r.nonce || ""));
+    if (fetchTask) {
+      const pg = (Array.isArray(r.pages) ? r.pages : [])
+        .find((x) => x && String(x.url || "") === fetchTask.url);
+      applied++;
+      const text = pg ? String(pg.text || "").slice(0, 65536) : "";
+      const status = pg ? Math.trunc(Number(pg.status) || 0) : 0;
+      if (pg && status >= 200 && status < 300 && text && !isChallengePage(text)) {
+        fetchTask.result = { ok: true, info: parsePlanInfo(text, fetchTask.url) };
+      } else {
+        fetchTask.tried = [...new Set([...(fetchTask.tried || []), serverId].filter(Boolean))];
+        fetchTask.assigned_to = ""; fetchTask.assigned_at = 0;
+        if (fetchTask.tried.length >= Math.min(3, Math.max(1, probeCount)))
+          fetchTask.result = { ok: false,
+            error: `探针也读不到这个页面（${status ? "返回" + status : "抓取失败"}${isChallengePage(text) ? "，人机验证" : ""}），手动填写下面几项` };
+      }
+      continue;
+    }
     const task = (cfg.probe_tasks || []).find((t) => t.nonce === String(r.nonce || ""));
     if (!task) continue;
     const plan = cfg.plans.find((p) => p.id === task.plan_id);

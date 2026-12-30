@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, altFreshness, stockHit } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, parsePlanInfo, altFreshness, stockHit } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261230.18", "single VERSION constant is v20261230.18");
+    eq(VERSION, "v20261230.20", "single VERSION constant is v20261230.20");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -2016,12 +2016,38 @@ async function main() {
     eq(rr.json.info.note, "洛杉矶", "dedirock slug city filled");
     ok(rr.json.info.missing.includes("价格") && rr.json.info.missing.includes("当前库存")
       && rr.json.error.includes("403"), "dedirock missing price/stock + blocked reason");
+    // Double fallback: Worker walled -> probe fetches the pasted page,
+    // Dedirock zh content parses (0 个可用=售罄，每年起价 X 美元）.
+    const zhPage = `<html><head><title>促销 VPS - DediRock</title></head><body>
+      <h1>促销 2 GB KVM VPS 洛杉矶</h1><p>0 个可用</p>
+      <p>每年起价 12.88 美元</p><p>2GB内存 1 vCore 30GB SSD 2TB 1Gbps 1 IPv4</p></body></html>`;
+    const zhInfo = parsePlanInfo(zhPage, "https://billing.dedirock.com/index.php/store/promo-vps-los-angeles");
+    eq(zhInfo.price, 12.88, "zh 每年起价 price parsed");
+    eq(zhInfo.status, "out", "zh 0 个可用 = sold out");
+    ok(zhInfo.note.includes("洛杉矶") && zhInfo.note.includes("1核2G")
+      && zhInfo.note.includes("30G SSD") && zhInfo.note.includes("2TB/月"), "zh note parsed");
+    eq(parseStock("<p>3 个可用</p>"), "in", "zh N 个可用 = in stock");
+    const cfgF = normalizeRestock({});
+    const ft = queueFetchTask(cfgF, "https://billing.dedirock.com/index.php/store/promo-vps-los-angeles", T0);
+    const takenF = takeProbeTasks(cfgF, "srv-dd", T0);
+    ok(takenF.some((t) => t.kind === "fetch" && t.nonce === ft.nonce), "fetch task taken by probe");
+    await applyProbeResults(cfgF, [{ nonce: ft.nonce, plan_id: "fetch",
+      pages: [{ url: ft.url, status: 200, text: zhPage }] }], T0, { serverId: "srv-dd", probeCount: 2 });
+    eq(cfgF.fetch_tasks[0].result.info.price, 12.88, "probe fetch result parsed price");
+    eq(cfgF.fetch_tasks[0].result.info.status, "out", "probe fetch result parsed status");
+    ok(DASHBOARD_HTML.includes("探针获取中") && DASHBOARD_HTML.includes("fetch-info?nonce="),
+      "form shows probe fetching + polls");
+    ok(AGENT_SH.includes('t.get("kind") == "fetch"'), "agent returns page head for fetch tasks");
     ok(DASHBOARD_HTML.includes("event.key===\\'Enter\\'") && DASHBOARD_HTML.includes("fetchRestockInfo()"),
       "stock url enter triggers auto-fetch");
     ok(DASHBOARD_HTML.includes("获取中…正在读取库存页") && DASHBOARD_HTML.includes("已填：")
       && DASHBOARD_HTML.includes("自动获取失败："), "fetch feedback: busy/filled/failed");
     ok(DASHBOARD_HTML.includes("还不能保存：套餐名没填") && DASHBOARD_HTML.includes("rbad"),
       "save validation prominent + field highlight");
+    ok(DASHBOARD_HTML.includes('placeholder="没获取到，手动填"')
+      && !DASHBOARD_HTML.includes('id="rPrice" type="number" min="0" step="0.01" value="" placeholder="25"')
+      && DASHBOARD_HTML.includes("还不能保存：价格没填"),
+      "price not prefilled 25; empty price blocked with reason");
     rr = await req(envR, "/api/restock/fetch-info", { method: "POST", headers: authR,
       body: { url: "http://10.0.0.5/store" }, fetchFn: fixtureFetch });
     eq(rr.status, 400, "auto-fetch ssrf rejected");
