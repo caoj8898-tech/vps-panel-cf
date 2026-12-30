@@ -30,8 +30,8 @@ import { normalizeDomainReminders, domainReminderView, runDomainReminders, nextC
 export { normalizeDomainReminders, domainReminderView, runDomainReminders } from "./domain-reminders.js";
 import { geoView, geoNeedsLookup, lookupIpGeo, cleanIp, cleanGeoText } from "./ip-geo.js";
 export { geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh } from "./ip-geo.js";
-import { normalizeRestock, normalizeRestockPlan, restockView, runRestockTick, fetchStockPage, parsePlanInfo, planInfoFromUrl, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, RESTOCK_MAX_PLANS, RESTOCK_MIN_INTERVAL, RESTOCK_MAX_INTERVAL, RESTOCK_MANUAL_MIN_GAP_SEC } from "./restock.js";
-export { normalizeRestock, runRestockTick, parseStock, parseCoupon, parsePlanInfo, validatePublicUrl, DEFAULT_RESTOCK_PLANS, takeProbeTasks, applyProbeResults, queueProbeTask, queueFetchTask, altFreshness, stockHit } from "./restock.js";
+import { normalizeRestock, normalizeRestockPlan, restockView, runRestockTick, fetchStockPage, parsePlanInfo, planInfoFromUrl, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, RESTOCK_MAX_PLANS, RESTOCK_MIN_INTERVAL, RESTOCK_MAX_INTERVAL, RESTOCK_MANUAL_MIN_GAP_SEC } from "./restock.js";
+export { normalizeRestock, runRestockTick, parseStock, parseCoupon, parsePlanInfo, validatePublicUrl, DEFAULT_RESTOCK_PLANS, takeProbeTasks, applyProbeResults, queueProbeTask, queueFetchTask, fetchTaskStage, FETCH_ROTATE_SEC, parsePastedText, altFreshness, stockHit } from "./restock.js";
 import { ICON_512_B64, ICON_192_B64, APPLE_TOUCH_ICON_B64, FAVICON_B64 } from "./icons.js";
 export { VERSION };
 
@@ -2483,7 +2483,8 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     const cfg = restockOf(settings);
     const task = (cfg.fetch_tasks || []).find((t) => t.nonce === nonce);
     if (!task) return json({ ok: false, error: "探针代抓任务已过期，重新点自动获取" }, 404);
-    if (!task.result) return json({ ok: false, pending: true });
+    if (!task.result) return json({ ok: false, pending: true,
+      ...fetchTaskStage(task, nowSec) });
     cfg.fetch_tasks = cfg.fetch_tasks.filter((t) => t !== task);
     settings.restock = JSON.stringify(cfg);
     await setSetting(db, "restock", settings.restock);
@@ -2522,10 +2523,21 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
       settings.restock = JSON.stringify(cfg);
       await setSetting(db, "restock", settings.restock);
       return json({ ok: false, pending: true, nonce: task.nonce,
+        ...fetchTaskStage(task, nowSec),
         error: page.error + "，已下发探针代抓这个页面，稍等自动填", info });
     }
     const info = parsePlanInfo(page.text, page.final_url || v.url);
     return json({ ok: true, info });
+  }
+  if (path === "/api/restock/parse-text" && method === "POST") {
+    // Third add-time method: parse text Alex copied off the merchant
+    // page. No fetching; same zh/en rules as auto-fetch.
+    const { data, error } = await readJson(req);
+    if (error) return json({ error: "请求格式不对" }, error);
+    const text = String(data.text || "").slice(0, 65536);
+    if (!text.trim()) return json({ ok: false, error: "先把商家页面文字粘贴进来，再点解析" }, 400);
+    const url = data.url && validatePublicUrl(data.url).ok ? data.url : "";
+    return json({ ok: true, info: parsePastedText(text, url) });
   }
   if (path === "/api/restock" && method === "POST") {
     const { data, error } = await readJson(req);

@@ -173,6 +173,7 @@ export function normalizeRestock(raw) {
           assigned_at: Math.max(0, Math.trunc(Number(t.assigned_at) || 0)),
           tried: (Array.isArray(t.tried) ? t.tried : [])
             .map((x) => cleanText(x, 64)).filter(Boolean).slice(0, 8),
+          rotations: Math.max(0, Math.trunc(Number(t.rotations) || 0)),
           result: t.result && typeof t.result === "object" ? t.result : null };
       }).filter(Boolean).slice(0, 4),
     plans,
@@ -526,9 +527,9 @@ export function parsePlanInfo(html, pageUrl = "") {
 
   const bits = [];
   for (const [zh, re] of LOCATIONS) if (re.test(text)) { bits.push(zh); break; }
-  const cpu = text.match(/(\d+)\s*(?:cores?|vCPU|vCore|核)/i);
+  const cpu = text.match(/(\d+)\s*个?\s*(?:cores?|vCPU|vCore|核)/i);
   const ram = text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)\s*(?:RAM|内存|Memory)?\b/i);
-  const disk = text.match(/(\d+)\s*GB\s*(?:SSD|NVMe|Disk|硬盘|存储)/i);
+  const disk = text.match(/(\d+)\s*GB\s*(?:SSD|NVMe|Disk|固态硬盘|硬盘|存储)/i);
   const bw = text.match(/(\d+(?:\.\d+)?)\s*(TB|GB)\s*(?:Bandwidth|Transfer|流量|\/\s*月|monthly)/i)
     || text.match(/(\d+(?:\.\d+)?)\s*(TB)\b/i);
   if (cpu && ram) bits.push(`${cpu[1]}核${ram[1]}G`);
@@ -548,6 +549,36 @@ export function parsePlanInfo(html, pageUrl = "") {
     order_url: pageUrl || "",
     missing,
   };
+}
+
+// Third add-time method (Alex 2026-12-30): he copies text off the
+// merchant page and pastes it in. Same zh/en rules as auto-fetch;
+// plain text has no <title>/<h1>, so the plan name falls back to the
+// first line that reads like a plan name (not a price/stock/config
+// line). Nothing is fetched; the pasted text never leaves the panel.
+export function parsePastedText(rawText, pageUrl = "") {
+  const info = parsePlanInfo(String(rawText || "").slice(0, 65536), pageUrl);
+  if (!info.name) {
+    const lines = String(rawText || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const cand = lines.find((l) => l.length <= 80
+      && !/(可用|起价|美元|USD|\$|优惠码|coupon|内存|带宽|硬盘|IPv4|立即订购|order now)/i.test(l)
+      && /(GB|KVM|VPS|核|促销|promo|plan)/i.test(l))
+      || lines.find((l) => l.length >= 3 && l.length <= 60
+        && !/(可用|起价|美元|\$|优惠码|内存|带宽|硬盘|立即订购)/.test(l));
+    if (cand) {
+      info.name = cand.slice(0, 120);
+      info.missing = info.missing.filter((m) => m !== "套餐名");
+      // Re-judge stock with the name window now known.
+      if (info.status === "unknown") {
+        const st = parseStock(String(rawText || ""), info.name);
+        if (st !== "unknown") {
+          info.status = st;
+          info.missing = info.missing.filter((m) => m !== "当前库存");
+        }
+      }
+    }
+  }
+  return info;
 }
 
 // When the page itself is walled, still fill what the address slug
@@ -635,10 +666,38 @@ export function queueFetchTask(cfg, url, nowSec) {
   cfg.fetch_tasks = (cfg.fetch_tasks || [])
     .filter((t) => nowSec - t.queued_at <= 900 && t.url !== url);
   const task = { url, nonce: `fetch-${nowSec}-${Math.random().toString(36).slice(2, 10)}`,
-    queued_at: nowSec, assigned_to: "", assigned_at: 0, tried: [], result: null };
+    queued_at: nowSec, assigned_to: "", assigned_at: 0, tried: [], rotations: 0, result: null };
   cfg.fetch_tasks.push(task);
   cfg.fetch_tasks = cfg.fetch_tasks.slice(-4);
   return task;
+}
+
+// Fetch-task timing (Alex 2026-12-30, probe auto-fetch timed out on
+// device): an agent reports every ~60s, claims the task in that
+// report's response, fetches (<=8s), and returns the result on its
+// NEXT report -- worst case ~60+8+60=128s after queueing. The form
+// used to give up at 90s, before a healthy slow probe could return.
+// A claimed task with no result after FETCH_ROTATE_SEC is re-offered
+// to another probe (the first probe's late result still counts: it
+// matches by nonce). The form waits FETCH_FORM_WAIT_SEC in the
+// foreground, then keeps slow-polling until the task expires.
+export const FETCH_ROTATE_SEC = 140;
+export const FETCH_TASK_TTL_SEC = 900;
+export function fetchTaskStage(task, nowSec) {
+  if (!task) return { stage: "gone", stage_text: "探针代抓任务已过期，重新点自动获取" };
+  if (task.result) return { stage: "done", stage_text: "探针已回传" };
+  const waited = Math.max(0, nowSec - (task.queued_at || nowSec));
+  const triedNote = (task.tried || []).length
+    ? `（已有${task.tried.length}台探针读不到）` : "";
+  if (!task.assigned_to)
+    return { stage: "queued", waited_sec: waited,
+      stage_text: `已下发，等待探针领取…${triedNote}` };
+  const claimAge = nowSec - (task.assigned_at || nowSec);
+  if (claimAge > FETCH_ROTATE_SEC)
+    return { stage: "rotating", waited_sec: waited,
+      stage_text: `探针领取后超时未回传，已自动换探针重试…${triedNote}` };
+  return { stage: "claimed", waited_sec: waited,
+    stage_text: `探针已领取，抓取回传中…${triedNote}` };
 }
 
 // Tasks a reporting agent may take: unassigned, assigned to itself, or
@@ -650,7 +709,10 @@ export function takeProbeTasks(cfg, serverId, nowSec) {
     if (nowSec - t.queued_at > 3600) continue; // stale round, drop
     if ((t.tried || []).includes(serverId)) continue; // already failed here, rotate
     if (t.assigned_to && t.assigned_to !== serverId && nowSec - t.assigned_at < 600) continue;
-    t.assigned_to = serverId; t.assigned_at = nowSec;
+    // Same-server retake must NOT refresh assigned_at: the assignee
+    // reports every cycle, so refreshing would make the stale-rotate
+    // window unreachable when its result never comes back.
+    if (t.assigned_to !== serverId) { t.assigned_to = serverId; t.assigned_at = nowSec; }
     out.push({ plan_id: t.plan_id, name: t.name || "", urls: t.urls, nonce: t.nonce });
   }
   cfg.probe_tasks = (cfg.probe_tasks || []).filter((t) => nowSec - t.queued_at <= 3600);
@@ -658,10 +720,14 @@ export function takeProbeTasks(cfg, serverId, nowSec) {
   // page head verbatim instead of keyword snippets, so parsePlanInfo
   // can read title/price/config). One probe at a time, rotate on fail.
   for (const t of cfg.fetch_tasks || []) {
-    if (t.result || nowSec - t.queued_at > 900) continue;
+    if (t.result || nowSec - t.queued_at > FETCH_TASK_TTL_SEC) continue;
     if ((t.tried || []).includes(serverId)) continue;
-    if (t.assigned_to && t.assigned_to !== serverId && nowSec - t.assigned_at < 180) continue;
-    t.assigned_to = serverId; t.assigned_at = nowSec;
+    if (t.assigned_to && t.assigned_to !== serverId
+        && nowSec - t.assigned_at < FETCH_ROTATE_SEC) continue;
+    if (t.assigned_to !== serverId) {
+      if (t.assigned_to) t.rotations = (t.rotations || 0) + 1; // slow/silent probe: rotate
+      t.assigned_to = serverId; t.assigned_at = nowSec;
+    }
     out.push({ plan_id: "fetch", kind: "fetch", name: "", urls: [t.url], nonce: t.nonce });
   }
   cfg.fetch_tasks = (cfg.fetch_tasks || []).filter((t) => nowSec - t.queued_at <= 900);

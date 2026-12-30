@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, parsePlanInfo, altFreshness, stockHit } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, parsePlanInfo, altFreshness, stockHit } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261230.20", "single VERSION constant is v20261230.20");
+    eq(VERSION, "v20261230.21", "single VERSION constant is v20261230.21");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -2037,6 +2037,36 @@ async function main() {
     eq(cfgF.fetch_tasks[0].result.info.status, "out", "probe fetch result parsed status");
     ok(DASHBOARD_HTML.includes("探针获取中") && DASHBOARD_HTML.includes("fetch-info?nonce="),
       "form shows probe fetching + polls");
+    // Slow probe simulation (Alex .20 timeout): agent reports ~60s,
+    // claims, returns next report -- worst ~128s. Form must wait
+    // >=2 cycles; claimed-but-silent probe rotates to another probe
+    // before that; late result from the first probe still counts.
+    const cfgS = normalizeRestock({});
+    const ftS = queueFetchTask(cfgS, "https://billing.dedirock.com/index.php/store/promo-vps-los-angeles", T0);
+    eq(fetchTaskStage(ftS, T0).stage, "queued", "fetch stage queued before claim");
+    takeProbeTasks(cfgS, "srv-slow", T0 + 59); // claimed just before its cycle ends
+    eq(fetchTaskStage(ftS, T0 + 60).stage, "claimed", "fetch stage claimed");
+    // Assignee reports again at +119 without a result (old agent /
+    // lost result): retake must not refresh assigned_at, or the
+    // rotate window would never be reached.
+    takeProbeTasks(cfgS, "srv-slow", T0 + 119);
+    eq(ftS.assigned_at, T0 + 59, "same-probe retake keeps assigned_at");
+    // Other probe cannot steal before rotate window, can after.
+    eq(takeProbeTasks(cfgS, "srv-fast", T0 + 150).some((t) => t.nonce === ftS.nonce),
+      false, "no steal before rotate window");
+    eq(fetchTaskStage(ftS, T0 + 210).stage, "rotating", "fetch stage rotating when silent");
+    ok(takeProbeTasks(cfgS, "srv-fast", T0 + 210).some((t) => t.nonce === ftS.nonce),
+      "silent probe task rotates to another probe");
+    eq(ftS.rotations, 1, "rotation counted");
+    // First (slow) probe returns late at +240: nonce match still fills.
+    await applyProbeResults(cfgS, [{ nonce: ftS.nonce, plan_id: "fetch",
+      pages: [{ url: ftS.url, status: 200, text: zhPage }] }], T0 + 240,
+      { serverId: "srv-slow", probeCount: 2 });
+    eq(cfgS.fetch_tasks[0].result.info.price, 12.88, "late probe result still accepted");
+    eq(fetchTaskStage(ftS, T0 + 240).stage, "done", "fetch stage done after late return");
+    ok(DASHBOARD_HTML.includes("elapsed < 300") && DASHBOARD_HTML.includes("elapsed < 900")
+      && DASHBOARD_HTML.includes("stage_text") && DASHBOARD_HTML.includes("applyFetchInfo(pd, true)"),
+      "form waits 5min foreground, slow-polls to 15min, staged progress, late fill");
     ok(AGENT_SH.includes('t.get("kind") == "fetch"'), "agent returns page head for fetch tasks");
     ok(DASHBOARD_HTML.includes("event.key===\\'Enter\\'") && DASHBOARD_HTML.includes("fetchRestockInfo()"),
       "stock url enter triggers auto-fetch");
@@ -2051,6 +2081,25 @@ async function main() {
     rr = await req(envR, "/api/restock/fetch-info", { method: "POST", headers: authR,
       body: { url: "http://10.0.0.5/store" }, fetchFn: fixtureFetch });
     eq(rr.status, 400, "auto-fetch ssrf rejected");
+    // Third method: paste merchant-page text, parse with same rules.
+    const pasted = "促销 2 GB KVM VPS 洛杉矶\n0 个可用\n2 GB 内存,\n1 个 vCore CPU,\n"
+      + "30 GB 固态硬盘\n, 2 TB 月带宽,\n每年 起价\n12.88 美元\n立即订购";
+    const pInfo = parsePastedText(pasted);
+    eq(pInfo.name, "促销 2 GB KVM VPS 洛杉矶", "paste parse name from first line");
+    eq(pInfo.price, 12.88, "paste parse price");
+    eq(pInfo.status, "out", "paste parse 0 个可用 = out");
+    ok(pInfo.note.includes("洛杉矶") && pInfo.note.includes("1核2G")
+      && pInfo.note.includes("30G SSD"), "paste parse note");
+    eq(pInfo.missing.length, 0, "paste parse nothing missing");
+    rr = await req(envR, "/api/restock/parse-text", { method: "POST", headers: authR,
+      body: { text: pasted } });
+    eq(rr.json.info.price, 12.88, "parse-text endpoint price");
+    rr = await req(envR, "/api/restock/parse-text", { method: "POST", headers: authR,
+      body: { text: "  " } });
+    eq(rr.status, 400, "parse-text empty rejected with reason");
+    ok(DASHBOARD_HTML.includes("解析粘贴文字") && DASHBOARD_HTML.includes('id="rPaste"')
+      && DASHBOARD_HTML.includes("/api/restock/parse-text"),
+      "form paste box + parse button");
 
     // Add plan (manual values win), cap, delete.
     rr = await req(envR, "/api/restock", { method: "POST", headers: authR, body: {
