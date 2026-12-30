@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261229.12", "single VERSION constant is v20261229.12");
+    eq(VERSION, "v20261230.1", "single VERSION constant is v20261230.1");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1729,6 +1729,9 @@ async function main() {
        DASHBOARD_HTML.includes("按种类") && DASHBOARD_HTML.includes("home_view_mode") &&
        DASHBOARD_HTML.includes('class="grouphead"') && DASHBOARD_HTML.includes("group_labels"),
        "home manual/kind segmented switch + group heads + labels from state");
+    ok(DASHBOARD_HTML.includes(".viewseg button.on { background: #2563eb; color: #fff;") &&
+       DASHBOARD_HTML.includes(".viewseg button.on { background: #0a84ff; color: #fff;"),
+       "selected manual/kind segment is blue with white text (light and dark)");
     ok(DASHBOARD_HTML.includes(".ipbadge.v4") && DASHBOARD_HTML.includes(".ipbadge.v6") &&
        DASHBOARD_HTML.includes(".ipbadge.dual") && DASHBOARD_HTML.includes("双栈"),
        "ip badge v4/v6/dual styles");
