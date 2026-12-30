@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261230.14", "single VERSION constant is v20261230.14");
+    eq(VERSION, "v20261230.15", "single VERSION constant is v20261230.15");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -2356,6 +2356,29 @@ async function main() {
       eq(cfgW5.probe_tasks[0].name, "绿云 BudgetKVMSJC-2", "probe task carries plan name for snippet window");
       ok(AGENT_SH.includes("one moment, please") && AGENT_SH.includes('snippet(text, t.get("name"'),
         "agent snippet: challenge variant + plan-name window");
+      // TNAHosting: stock=order page walled 403, category list page
+      // is the third source; list prints "SSD KVM 1GB" (no provider
+      // word, no long alphanumeric token) among other plans.
+      const tnaCat = "<p>SSD KVM 2GB Order Now $24</p><p>SSD KVM 1GB Out of Stock $16</p><p>SSD KVM 4GB Order Now $60</p>";
+      eq(parseStock(tnaCat, "TNAHosting SSD KVM 1GB"), "out",
+        "tna category window: nearest marker after SSD KVM 1GB wins");
+      eq(parseStock(tnaCat.replace("SSD KVM 1GB Out of Stock", "SSD KVM 1GB Order Now"),
+        "TNAHosting SSD KVM 1GB"), "in", "tna category window in-stock");
+      const cfgTna = normalizeRestock({ seeded: true, enabled: true, interval_min: 20,
+        last_check_at: 0, plans: [{ id: "seed-tna", name: "TNAHosting SSD KVM 1GB",
+          stock_url: "https://tnahosting.net/billing/index.php/store/kvm-ssd/ssd-kvm-1gb",
+          order_url: "https://tnahosting.net/billing/index.php/store/kvm-ssd/ssd-kvm-1gb",
+          enabled: true, status: "in", acked: true }] });
+      eq(cfgTna.plans[0].fallback_url,
+        "https://tnahosting.net/billing/index.php/store/kvm-ssd",
+        "seed tna fallback category url backfilled");
+      await runRestockTick(cfgTna, T0, { notifyFn: uNotify, probeAvailable: true,
+        fetchFn: async (url) => String(url).endsWith("/store/kvm-ssd")
+          ? new Response(tnaCat) : new Response("cf", { status: 403 }) });
+      eq(cfgTna.plans[0].last_result, "out", "tna category fallback verdict when product page walled");
+      eq(cfgTna.plans[0].last_error, "", "tna category verdict clears reason");
+      ok(AGENT_SH.includes("words[len(words)-n:]"),
+        "agent snippet: provider-less phrase candidates for list pages");
     }
     // Mobile restock button sits just below the domain-reminder line:
     // top:-48px (up 8px from -40), title row reserve unchanged.

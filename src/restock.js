@@ -49,7 +49,8 @@ export const DEFAULT_RESTOCK_PLANS = [
     order_url: "https://my.racknerd.com/cart.php?a=add&pid=968" },
   { id: "seed-tna", name: "TNAHosting SSD KVM 1GB", note: "芝加哥 · 2核1G · 30G SSD · 15TB/月", price: 16,
     stock_url: "https://tnahosting.net/billing/index.php/store/kvm-ssd/ssd-kvm-1gb",
-    order_url: "https://tnahosting.net/billing/index.php/store/kvm-ssd/ssd-kvm-1gb" },
+    order_url: "https://tnahosting.net/billing/index.php/store/kvm-ssd/ssd-kvm-1gb",
+    fallback_url: "https://tnahosting.net/billing/index.php/store/kvm-ssd" },
 ];
 
 function cleanText(v, max) { return String(v ?? "").trim().slice(0, max); }
@@ -344,8 +345,19 @@ export function parseStock(html, planName = "") {
     .replace(/有货\s*\d+(\.\d+)?\s*%/g, " ")
     .replace(/(上次|最近|补货)(补货|历史|记录|时段)/g, " ");
   if (!text) return "unknown";
-  const tokens = String(planName || "").split(/[\s·]+/)
-    .filter((w) => /[A-Za-z]/.test(w) && /\d/.test(w) && w.length >= 4);
+  // Name candidates, longest first: full name, name without the
+  // provider word (store list pages print "SSD KVM 1GB", not
+  // "TNAHosting SSD KVM 1GB"), trailing phrases, then distinctive
+  // alphanumeric tokens (incl. short ones like 1GB).
+  const words = String(planName || "").split(/[\s·]+/).filter(Boolean);
+  const candSet = new Set();
+  for (let n = words.length; n >= 2; n--)
+    candSet.add(words.slice(words.length - n).join(" "));
+  if (words.length > 2) candSet.add(words.slice(1).join(" "));
+  for (const w of words)
+    if (/[A-Za-z]/.test(w) && /\d/.test(w) && w.length >= 3) candSet.add(w);
+  const tokens = [...candSet].filter((w) => w.length >= 3)
+    .sort((a, b) => b.length - a.length);
   const lower = text.toLowerCase();
   for (const tok of tokens) {
     const i = lower.indexOf(tok.toLowerCase());
