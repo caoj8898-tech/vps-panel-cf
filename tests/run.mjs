@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, classifyPasteLine, parsePlanInfo, parseIpInfo, configMissingFromNote, altFreshness, stockHit } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, restockMessage, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, classifyPasteLine, parsePlanInfo, parseIpInfo, configMissingFromNote, altFreshness, stockHit } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -2477,14 +2477,35 @@ async function main() {
         telegram: { bot_token: "tok", chat_id: "42" }, webhook_url: "" }) };
     const chanCalls = [];
     const chanFetch = async (url) => { chanCalls.push(String(url)); return new Response("ok"); };
-    let nr = await notify(routeSettings, "🔔 补货提醒：x 有货了", chanFetch, { nowSec: T0 });
+    // 到货文案 (Alex): 标注「VPS到货」+详情, 不显示 cf-panel/面板名前缀;
+    // 方糖标题=首行, Telegram 正文同文; 其他告警前缀不变 (上方已测)。
+    const arrival = restockMessage({ name: "绿云 BudgetKVMAZ-2", note: "凤凰城 · 2核4G · 35G SSD · 4TB/月",
+      price: 25, coupon: "CODE1", order_url: "https://example.com/order" }, T0);
+    ok(arrival.startsWith("🔔 VPS到货：绿云 BudgetKVMAZ-2"), "arrival title labels VPS到货 + plan name", arrival);
+    ok(arrival.includes("机房/配置：凤凰城") && arrival.includes("价格：$25/年")
+      && arrival.includes("优惠码：CODE1") && arrival.includes("下单链接：https://example.com/order")
+      && arrival.includes("（北京时间）"), "arrival body carries config/price/coupon/link/Beijing time", arrival);
+    ok(!/cf-panel|vps-panel|补货提醒/.test(arrival), "arrival text has no cf-panel/panel wording", arrival);
+    const arrivalBodies = [];
+    const arrivalFetch = async (url, init) => { arrivalBodies.push(decodeURIComponent(String(init?.body || "").replace(/\+/g, " "))); return new Response("ok"); };
+    await notify(routeSettings, arrival, arrivalFetch, { nowSec: T0, noTitlePrefix: true });
+    ok(arrivalBodies.length === 1 && arrivalBodies[0].includes("title=🔔 VPS到货：绿云 BudgetKVMAZ-2")
+      && !arrivalBodies[0].includes("[T]"), "方糖 arrival title has no panel prefix", arrivalBodies.join(" | "));
+    let nr = await notify(routeSettings, arrival, chanFetch, { nowSec: T0, noTitlePrefix: true });
     eq(nr.ok.join(","), "Server酱", "restock notify: 方糖 first");
     // exhaust the 5/day free quota
     routeSettings.serverchan_daily = JSON.stringify({
       date: new Date((T0 + 8 * 3600) * 1000).toISOString().slice(0, 10), count: 5 });
     chanCalls.length = 0;
-    nr = await notify(routeSettings, "🔔 补货提醒：x 有货了", chanFetch, { nowSec: T0 });
+    const tgBodies = [];
+    nr = await notify(routeSettings, arrival, async (url, init) => {
+      chanCalls.push(String(url));
+      tgBodies.push(decodeURIComponent(String(init?.body || "").replace(/\+/g, " ")));
+      return new Response("ok");
+    }, { nowSec: T0, noTitlePrefix: true });
     eq(nr.ok.join(","), "Telegram", "方糖 quota full: Telegram");
+    ok(tgBodies[0].includes("text=🔔 VPS到货：绿云 BudgetKVMAZ-2") && !tgBodies[0].includes("[T]"),
+      "Telegram arrival body has no panel prefix", tgBodies.join(" | "));
     ok(chanCalls[0].includes("api.telegram.org"), "telegram endpoint used after quota");
 
     // Cron integration: due round runs inside runCron, persists status.

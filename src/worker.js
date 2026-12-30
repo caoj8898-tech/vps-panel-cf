@@ -31,7 +31,7 @@ export { normalizeDomainReminders, domainReminderView, runDomainReminders } from
 import { geoView, geoNeedsLookup, lookupIpGeo, cleanIp, cleanGeoText } from "./ip-geo.js";
 export { geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh } from "./ip-geo.js";
 import { normalizeRestock, normalizeRestockPlan, restockView, runRestockTick, fetchStockPage, parsePlanInfo, planInfoFromUrl, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, RESTOCK_MAX_PLANS, RESTOCK_MIN_INTERVAL, RESTOCK_MAX_INTERVAL, RESTOCK_MANUAL_MIN_GAP_SEC } from "./restock.js";
-export { normalizeRestock, runRestockTick, parseStock, parseCoupon, parsePlanInfo, validatePublicUrl, DEFAULT_RESTOCK_PLANS, takeProbeTasks, applyProbeResults, queueProbeTask, queueFetchTask, fetchTaskStage, FETCH_ROTATE_SEC, parsePastedText, classifyPasteLine, parseIpInfo, configMissingFromNote, altFreshness, stockHit } from "./restock.js";
+export { normalizeRestock, restockMessage, runRestockTick, parseStock, parseCoupon, parsePlanInfo, validatePublicUrl, DEFAULT_RESTOCK_PLANS, takeProbeTasks, applyProbeResults, queueProbeTask, queueFetchTask, fetchTaskStage, FETCH_ROTATE_SEC, parsePastedText, classifyPasteLine, parseIpInfo, configMissingFromNote, altFreshness, stockHit } from "./restock.js";
 import { ICON_512_B64, ICON_192_B64, APPLE_TOUCH_ICON_B64, FAVICON_B64 } from "./icons.js";
 export { VERSION };
 
@@ -519,7 +519,9 @@ export function serverchanDaily(settings = {}, nowSec = Math.floor(Date.now() / 
 export async function notify(settings, text, fetchFn = fetch, opts = {}) {
   const alerts = alertsOf(settings);
   const title = siteTitle(settings);
-  if (!String(text).startsWith(`[${title}]`)) text = `[${title}] ${text}`;
+  // Restock (VPS到货) pushes carry their own label and no panel-title
+  // prefix (Alex: 不显示 cf-panel); every other alert keeps the prefix.
+  if (!opts.noTitlePrefix && !String(text).startsWith(`[${title}]`)) text = `[${title}] ${text}`;
   const channels = [], failed = [];
   const tg = alerts.telegram || {};
   const hasTg = !!(tg.bot_token && tg.chat_id);
@@ -1271,7 +1273,7 @@ export async function handleReport(db, settings, srv, payload, nowSec, fetchFn =
           await setSetting(db, "restock", settings.restock);
         },
         notifyFn: async (text) => {
-          const r = await notify(settings, text, fetchFn, { db, nowSec });
+          const r = await notify(settings, text, fetchFn, { db, nowSec, noTitlePrefix: true });
           if (r.ok.length) await addEvent(db, "", "restock", text.split("\n")[0], nowSec);
           return r;
         },
@@ -1835,7 +1837,7 @@ async function runRestockCronTick(db, settings, nowSec, fetchFn, { force = false
       await setSetting(db, "restock", settings.restock);
     },
     notifyFn: async (text) => {
-      const r = await notify(settings, text, fetchFn, { db, nowSec });
+      const r = await notify(settings, text, fetchFn, { db, nowSec, noTitlePrefix: true });
       if (r.ok.length) await addEvent(db, "", "restock", text.split("\n")[0], nowSec);
       return r;
     },

@@ -973,13 +973,13 @@ export function planInfoFromUrl(rawUrl) {
 }
 
 export function restockMessage(plan, nowSec) {
-  const lines = [`🔔 补货提醒：${plan.name} 有货了`];
-  if (plan.note) lines.push(plan.note);
+  const lines = [`🔔 VPS到货：${plan.name}`];
+  if (plan.note) lines.push(`机房/配置：${plan.note}`);
   if (plan.price !== null && plan.price !== undefined) lines.push(`价格：$${plan.price}/年`);
   if (plan.coupon) lines.push(`优惠码：${plan.coupon}${plan.coupon_note ? `（${plan.coupon_note}）` : ""}`);
   const link = plan.order_url || plan.stock_url;
-  if (link) lines.push(`下单：${link}`);
-  lines.push(`检查时间：${beijingStamp(nowSec)}（北京时间）`);
+  if (link) lines.push(`下单链接：${link}`);
+  lines.push(`时间：${beijingStamp(nowSec)}（北京时间）`);
   return lines.join("\n");
 }
 
