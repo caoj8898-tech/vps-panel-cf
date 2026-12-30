@@ -30,8 +30,8 @@ import { normalizeDomainReminders, domainReminderView, runDomainReminders, nextC
 export { normalizeDomainReminders, domainReminderView, runDomainReminders } from "./domain-reminders.js";
 import { geoView, geoNeedsLookup, lookupIpGeo, cleanIp, cleanGeoText } from "./ip-geo.js";
 export { geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh } from "./ip-geo.js";
-import { normalizeRestock, normalizeRestockPlan, restockView, runRestockTick, fetchStockPage, parsePlanInfo, validatePublicUrl, RESTOCK_MAX_PLANS, RESTOCK_MIN_INTERVAL, RESTOCK_MAX_INTERVAL } from "./restock.js";
-export { normalizeRestock, runRestockTick, parseStock, parseCoupon, parsePlanInfo, validatePublicUrl, DEFAULT_RESTOCK_PLANS } from "./restock.js";
+import { normalizeRestock, normalizeRestockPlan, restockView, runRestockTick, fetchStockPage, parsePlanInfo, validatePublicUrl, takeProbeTasks, applyProbeResults, RESTOCK_MAX_PLANS, RESTOCK_MIN_INTERVAL, RESTOCK_MAX_INTERVAL } from "./restock.js";
+export { normalizeRestock, runRestockTick, parseStock, parseCoupon, parsePlanInfo, validatePublicUrl, DEFAULT_RESTOCK_PLANS, takeProbeTasks, applyProbeResults, queueProbeTask } from "./restock.js";
 import { ICON_512_B64, ICON_192_B64, APPLE_TOUCH_ICON_B64, FAVICON_B64 } from "./icons.js";
 export { VERSION };
 
@@ -1250,10 +1250,40 @@ export async function handleReport(db, settings, srv, payload, nowSec, fetchFn =
   else for (const st of stmts) await st.run();
   await maybeResumeFresh(db, settings, nowSec, fetchFn);
 
+  // Restock probe: agents may return fetched stock-page snippets for
+  // plans the Worker itself was walled from, and take new queued tasks.
+  // This is the ONLY panel->agent work item: fetch these exact public
+  // pages the admin configured in 补货提醒. No commands, no arbitrary
+  // URLs (results must match a queued task nonce + its own URLs).
+  let restockProbe = [];
+  try {
+    const cfg = restockOf(settings);
+    const beforeProbe = JSON.stringify(cfg);
+    if (Array.isArray(payload.restock_probe_results) && payload.restock_probe_results.length) {
+      await applyProbeResults(cfg, payload.restock_probe_results, nowSec, {
+        persistFn: async (c) => {
+          settings.restock = JSON.stringify(c);
+          await setSetting(db, "restock", settings.restock);
+        },
+        notifyFn: async (text) => {
+          const r = await notify(settings, text, fetchFn, { db, nowSec });
+          if (r.ok.length) await addEvent(db, "", "restock", text.split("\n")[0], nowSec);
+          return r;
+        },
+      });
+    }
+    if (cfg.enabled) restockProbe = takeProbeTasks(cfg, srv.id, nowSec);
+    if (JSON.stringify(cfg) !== beforeProbe) {
+      settings.restock = JSON.stringify(cfg);
+      await setSetting(db, "restock", settings.restock);
+    }
+  } catch { restockProbe = []; }
+
   const latestSha = await agentSha();
   const update = String(payload.agent_sha || "") === latestSha
     ? {} : { agent_sha: latestSha, agent_url: "/dl/agent.sh" };
-  return { ok: true, throttle: throttleInstruction(srv, nowSec, baseRx + pendRx, baseTx + pendTx), update };
+  return { ok: true, throttle: throttleInstruction(srv, nowSec, baseRx + pendRx, baseTx + pendTx), update,
+    ...(restockProbe.length ? { restock_probe: restockProbe } : {}) };
 }
 
 // ---------- pairing ----------
@@ -1424,6 +1454,25 @@ async function createServer(db, body) {
 // be paged with offset/limit so a >1MB backup never has to move in one
 // response; the settings UI loops the pages and assembles one file, and
 // splits a big import back into <1MB chunks.
+// Browser-local page prefs （首页手动/按种类、最近事件显示、全部对比
+// 排除名单） live in localStorage; the settings UI attaches the current
+// browser's values to the export file and writes them back on import.
+// The server also stores the last imported set so an API export carries
+// them too. Only these three known keys, values size-capped.
+export const BROWSER_PREF_KEYS = ["home_view_mode", "events_visible", "cmp_excluded_servers"];
+export function normalizeBrowserPrefs(raw) {
+  let v = raw;
+  if (typeof v === "string") { try { v = JSON.parse(v || "{}"); } catch { v = {}; } }
+  if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+  const out = {};
+  for (const k of BROWSER_PREF_KEYS) {
+    if (typeof v[k] === "string" && v[k].length <= 4096) out[k] = v[k];
+  }
+  return out;
+}
+export function browserPrefsOf(settings) {
+  return normalizeBrowserPrefs(settings?.browser_prefs || "{}");
+}
 async function exportData(db, settings, opts, nowSec) {
   const { includeHistory = false, offset = 0, limit = 0, aux = true } = opts || {};
   const servers = await getServers(db);
@@ -1446,6 +1495,8 @@ async function exportData(db, settings, opts, nowSec) {
       serverchan_daily: settings.serverchan_daily || "",
       domain_reminders: domainRemindersOf(settings),
       restock: restockOf(settings),
+      cf_usage: settings.cf_usage || "",
+      browser_prefs: browserPrefsOf(settings),
     },
     servers, monthly, bindings,
   };
@@ -1532,6 +1583,18 @@ export async function importData(db, data, nowSec) {
       if (raw.vnstat_tx !== undefined) srv.vnstat_tx = num(raw.vnstat_tx);
       if (raw.vnstat_period !== undefined) srv.vnstat_period = String(raw.vnstat_period || "");
       if (raw.throttle_cleared_until !== undefined) srv.throttle_cleared_until = Math.trunc(num(raw.throttle_cleared_until));
+      if (raw.ip_geo && typeof raw.ip_geo === "object" && !Array.isArray(raw.ip_geo)) {
+        const g = {};
+        for (const k of ["provider", "city_zh", "city_en", "country", "ip"]) {
+          if (typeof raw.ip_geo[k] === "string") g[k] = raw.ip_geo[k].slice(0, 128);
+        }
+        if (raw.ip_geo.checked_at !== undefined) g.checked_at = Math.trunc(num(raw.ip_geo.checked_at));
+        if (raw.ip_geo.ok !== undefined) g.ok = raw.ip_geo.ok === true;
+        if (Object.keys(g).length) srv.ip_geo = g;
+      }
+      if (raw.os !== undefined) srv.os = String(raw.os || "").slice(0, 128);
+      if (raw.arch !== undefined) srv.arch = cleanSysinfo(raw.arch);
+      if (raw.virt !== undefined) srv.virt = cleanSysinfo(raw.virt);
       normalized.push(srv);
     }
     prep("DELETE FROM servers");
@@ -1569,6 +1632,12 @@ export async function importData(db, data, nowSec) {
       if (!settingsIn.domain_reminders || typeof settingsIn.domain_reminders !== "object" || Array.isArray(settingsIn.domain_reminders))
         return bad("导入字段 domain_reminders 格式不对");
       setS("domain_reminders", JSON.stringify(normalizeDomainReminders(settingsIn.domain_reminders)));
+    }
+    if (settingsIn.cf_usage !== undefined) setS("cf_usage", String(settingsIn.cf_usage || "").slice(0, 8192));
+    if (settingsIn.browser_prefs !== undefined) {
+      if (!settingsIn.browser_prefs || typeof settingsIn.browser_prefs !== "object" || Array.isArray(settingsIn.browser_prefs))
+        return bad("导入字段 browser_prefs 格式不对");
+      setS("browser_prefs", JSON.stringify(normalizeBrowserPrefs(settingsIn.browser_prefs)));
     }
     if (settingsIn.restock !== undefined) {
       if (!settingsIn.restock || typeof settingsIn.restock !== "object" || Array.isArray(settingsIn.restock))
@@ -1749,8 +1818,13 @@ async function runRestockCronTick(db, settings, nowSec, fetchFn) {
   if (!cfg.enabled || monitorState(settings).paused)
     return { ran: false, checked: 0, notified: [] };
   const before = JSON.stringify(cfg);
+  let probeAvailable = false;
+  try {
+    const st = await db.prepare("SELECT MAX(last_ts) AS m FROM state").first();
+    probeAvailable = num(st?.m) > 0 && nowSec - num(st.m) < 180;
+  } catch { }
   const res = await runRestockTick(cfg, nowSec, {
-    fetchFn,
+    fetchFn, probeAvailable,
     persistFn: async (c) => {
       settings.restock = JSON.stringify(c);
       await setSetting(db, "restock", settings.restock);

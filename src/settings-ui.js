@@ -743,6 +743,16 @@ async function exportBackup(){
    offset=next;msg("正在导出…历史 "+hist.length+"/"+(d.history_total||0)+" 行");
   }
   out.history=hist;out.reports=reps;
+  // Browser-local page prefs ride along so a restore looks identical:
+  // home manual/kind mode, events log visibility, compare exclusions.
+  try{
+   out.settings=out.settings||{};
+   var bp={};
+   ["home_view_mode","events_visible","cmp_excluded_servers"].forEach(function(k){
+    var val=localStorage.getItem(k);if(val!=null)bp[k]=val;
+   });
+   out.settings.browser_prefs=bp;
+  }catch(e){}
   delete out.history_total;delete out.history_offset;delete out.history_next_offset;
   delete out.reports_total;delete out.reports_offset;delete out.reports_next_offset;
   var blob=new Blob([JSON.stringify(out,null,2)],{type:"application/json"});
@@ -798,6 +808,14 @@ async function importBackup(rawOverride,sourceName){
    for(i=0;i<hist.length;i+=500){await post("/api/settings/import",{chunk:true,history:hist.slice(i,i+500)});imsg("正在导入历史 "+Math.min(i+500,hist.length)+"/"+hist.length+" 行");}
    for(i=0;i<reps.length;i+=500){await post("/api/settings/import",{chunk:true,reports:reps.slice(i,i+500)});imsg("正在导入 SLA 记录 "+Math.min(i+500,reps.length)+"/"+reps.length+" 行");}
   }
+  try{
+   var bp2=data&&data.settings&&data.settings.browser_prefs;
+   if(bp2&&typeof bp2==="object"){
+    ["home_view_mode","events_visible","cmp_excluded_servers"].forEach(function(k){
+     if(typeof bp2[k]==="string")localStorage.setItem(k,bp2[k]);
+    });
+   }
+  }catch(e){}
   imsg("导入完成：服务器 "+d.servers+" 台"+(d.must_reset_password?"；旧密码无法迁移，请打开 /setup 用设置口令重设密码":(d.login_preserved?"；登录账号保持不变":"")));
   load().catch(function(){});
  }catch(e){imsg("导入失败："+e.message,1);}

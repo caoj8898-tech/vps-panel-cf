@@ -111,6 +111,19 @@ export function normalizeRestock(raw) {
     }));
   }
   const interval = Math.trunc(Number(v.interval_min));
+  const probeTasks = (Array.isArray(v.probe_tasks) ? v.probe_tasks : [])
+    .map((t) => {
+      if (!t || typeof t !== "object") return null;
+      const planId = cleanText(t.plan_id, 64);
+      const urls = (Array.isArray(t.urls) ? t.urls : [])
+        .map((u) => cleanText(u, 600)).filter((u) => validatePublicUrl(u).ok).slice(0, 2);
+      const nonce = cleanText(t.nonce, 64);
+      if (!planId || !urls.length || !nonce) return null;
+      return { plan_id: planId, urls, nonce,
+        queued_at: Math.max(0, Math.trunc(Number(t.queued_at) || 0)),
+        assigned_to: cleanText(t.assigned_to, 64),
+        assigned_at: Math.max(0, Math.trunc(Number(t.assigned_at) || 0)) };
+    }).filter(Boolean).slice(0, RESTOCK_MAX_PLANS);
   return {
     enabled: v.enabled !== false,
     interval_min: Number.isFinite(interval)
@@ -118,6 +131,7 @@ export function normalizeRestock(raw) {
       : RESTOCK_DEFAULT_INTERVAL,
     seeded: true,
     last_check_at: Math.max(0, Math.trunc(Number(v.last_check_at) || 0)),
+    probe_tasks: probeTasks,
     plans,
   };
 }
@@ -448,11 +462,114 @@ export function restockMessage(plan, nowSec) {
   return lines.join("\n");
 }
 
+
+// Apply one known/unknown verdict to a plan (shared by the Worker round
+// and probe-agent results so notification/green/coupon rules are one
+// code path). pageText is the page the verdict came from (coupon source
+// on transition); extraText is a second page (order page) also searched
+// for a coupon at transition time. Returns true when a restock
+// notification was delivered.
+export async function applyRestockVerdict(cfg, plan, verdict, pageText, nowSec, { notifyFn, persistFn, extraText = "" } = {}) {
+  plan.last_checked_at = nowSec;
+  plan.last_result = verdict;
+  if (verdict === "unknown") {
+    if (!plan.last_error) plan.last_error = "页面无库存标记";
+    return false;
+  }
+  plan.last_error = "";
+  if (verdict === "out") { plan.status = "out"; plan.acked = false; return false; }
+  if (plan.status === "in") return false; // sustained: no repeat, unseen kept
+  plan.unseen = true; plan.acked = false;
+  if (persistFn) { try { await persistFn(cfg); } catch { } }
+  let coupon = parseCoupon(pageText || "");
+  if (!coupon.code && extraText) coupon = parseCoupon(extraText);
+  plan.coupon = coupon.code;
+  plan.coupon_note = coupon.note;
+  plan.coupon_at = nowSec;
+  const res = notifyFn ? await notifyFn(restockMessage(plan, nowSec), plan) : null;
+  const delivered = !res || (res.ok && res.ok.length > 0) || !(res.failed && res.failed.length);
+  if (delivered) plan.status = "in";
+  return delivered;
+}
+
+// Queue a probe-agent fetch for a plan whose pages the Worker could not
+// read (bot wall). Only the plan's own configured public stock/order
+// URLs are ever queued; one task per plan, replaced each round.
+export function queueProbeTask(cfg, plan, nowSec) {
+  const urls = [plan.stock_url, plan.order_url]
+    .filter((u, i, a) => u && a.indexOf(u) === i && validatePublicUrl(u).ok)
+    .slice(0, 2);
+  if (!urls.length) return null;
+  cfg.probe_tasks = (cfg.probe_tasks || []).filter((t) => t.plan_id !== plan.id);
+  const task = { plan_id: plan.id, urls,
+    nonce: `${plan.id}-${nowSec}-${Math.random().toString(36).slice(2, 8)}`,
+    queued_at: nowSec, assigned_to: "", assigned_at: 0 };
+  cfg.probe_tasks.push(task);
+  return task;
+}
+
+// Tasks a reporting agent may take: unassigned, assigned to itself, or
+// assignment stale (>10 min, agent may have died). Assigning records
+// the taker so two agents do not fetch the same plan in one round.
+export function takeProbeTasks(cfg, serverId, nowSec) {
+  const out = [];
+  for (const t of cfg.probe_tasks || []) {
+    if (nowSec - t.queued_at > 3600) continue; // stale round, drop
+    if (t.assigned_to && t.assigned_to !== serverId && nowSec - t.assigned_at < 600) continue;
+    t.assigned_to = serverId; t.assigned_at = nowSec;
+    out.push({ plan_id: t.plan_id, urls: t.urls, nonce: t.nonce });
+  }
+  cfg.probe_tasks = (cfg.probe_tasks || []).filter((t) => nowSec - t.queued_at <= 3600);
+  return out.slice(0, RESTOCK_MAX_PLANS);
+}
+
+// Agent-returned probe results: [{nonce, plan_id, pages:[{url,status,
+// text}]}]. Only results matching a queued task nonce and that task's
+// own URLs are accepted (an agent cannot inject verdicts for arbitrary
+// pages); text is size-capped and judged by the same parseStock.
+export async function applyProbeResults(cfg, results, nowSec, { notifyFn, persistFn } = {}) {
+  const notified = [];
+  let applied = 0;
+  for (const r of Array.isArray(results) ? results.slice(0, RESTOCK_MAX_PLANS) : []) {
+    if (!r || typeof r !== "object") continue;
+    const task = (cfg.probe_tasks || []).find((t) => t.nonce === String(r.nonce || ""));
+    if (!task) continue;
+    const plan = cfg.plans.find((p) => p.id === task.plan_id);
+    cfg.probe_tasks = cfg.probe_tasks.filter((t) => t !== task);
+    if (!plan || !plan.enabled || !cfg.enabled) continue;
+    const pages = (Array.isArray(r.pages) ? r.pages : []).slice(0, 2)
+      .filter((pg) => pg && task.urls.includes(String(pg.url || "")))
+      .map((pg) => ({ url: String(pg.url), status: Math.trunc(Number(pg.status) || 0),
+        text: String(pg.text || "").slice(0, 65536) }));
+    if (!pages.length) continue;
+    applied++;
+    let verdict = "unknown", verdictText = "", extraText = "";
+    for (const pg of pages) {
+      if (pg.status >= 200 && pg.status < 300 && pg.text && !isChallengePage(pg.text)) {
+        const v = parseStock(pg.text, plan.name);
+        if (v !== "unknown" && verdict === "unknown") { verdict = v; verdictText = pg.text; }
+        else if (!extraText) extraText = pg.text;
+      }
+    }
+    if (verdict === "unknown") {
+      const blocked = pages.some((pg) => [401, 403, 429, 503].includes(pg.status) || isChallengePage(pg.text));
+      plan.last_error = blocked ? "页面被拦截（探针也读不到）" : "页面无库存标记";
+      plan.last_result = "unknown";
+      plan.last_checked_at = nowSec;
+      continue;
+    }
+    plan.last_error = "";
+    if (await applyRestockVerdict(cfg, plan, verdict, verdictText, nowSec, { notifyFn, persistFn, extraText }))
+      notified.push(plan.id);
+  }
+  return { applied, notified };
+}
+
 // One due round. Mutates cfg in place; returns {ran, checked, notified}.
 // notifyFn(text, plan) -> {ok:[], failed:[]} like worker.notify.
 // Coupon search happens ONLY on a sold-out -> in-stock transition here
 // (the other moment is add-time auto-fetch in the API layer).
-export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn, persistFn }) {
+export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn, persistFn, probeAvailable = false }) {
   if (!cfg.enabled) return { ran: false, checked: 0, notified: [] };
   if (cfg.last_check_at && nowSec - cfg.last_check_at < cfg.interval_min * 60)
     return { ran: false, checked: 0, notified: [] };
@@ -463,55 +580,48 @@ export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn, persistFn
     if (!plan.enabled) continue;
     checked++;
     let page = await fetchStockPage(fetchFn, plan.stock_url);
-    plan.last_checked_at = nowSec;
     let verdict = page.ok ? parseStock(page.text, plan.name) : "unknown";
+    let orderText = "";
+    let blocked = !!page.blocked;
     if (verdict === "unknown" && plan.order_url && plan.order_url !== plan.stock_url) {
       // Stock page walled/unreadable (PickMyVPS & co. behind bot
       // checks): the official order page carries the same verdict
       // (WHMCS configure form = in stock, Out of Stock = sold out).
       const orderPage = await fetchStockPage(fetchFn, plan.order_url);
       if (orderPage.ok) {
+        orderText = orderPage.text;
         const ov = parseStock(orderPage.text, plan.name);
         if (ov !== "unknown") { page = orderPage; verdict = ov; }
-      }
+      } else if (orderPage.blocked) blocked = true;
     }
-    if (!page.ok) {
-      plan.last_result = "unknown";
-      plan.last_error = page.error || "抓取失败";
-      continue;
-    }
-    plan.last_result = verdict;
     if (verdict === "unknown") {
-      plan.last_error = "页面无库存标记";
+      plan.last_checked_at = nowSec;
+      plan.last_result = "unknown";
+      if (blocked) {
+        // Worker egress is walled: hand this plan's own configured
+        // pages to an online probe agent (DD/CC) to fetch instead.
+        const queued = probeAvailable ? queueProbeTask(cfg, plan, nowSec) : null;
+        plan.last_error = (page.ok ? "页面被拦截（人机验证）" : (page.error || "页面被拦截"))
+          + (queued ? "，探针代查中" : "");
+      } else if (!page.ok) {
+        plan.last_error = page.error || "抓取失败";
+      } else {
+        plan.last_error = "页面无库存标记";
+      }
       continue; // keep prior status, never false-alert
     }
-    plan.last_error = "";
-    // Sell-out does NOT clear unseen: green button + marker stay until
-    // Alex taps the marker (ack), even if it sells out again meanwhile.
-    if (verdict === "out") { plan.status = "out"; plan.acked = false; continue; }
-    // verdict === "in"
-    if (plan.status === "in") continue; // sustained stock: no repeat, unseen kept until acked
-    plan.unseen = true; plan.acked = false; // green button + marker until tapped
-    // Persist unseen BEFORE notifying: the green button must survive
-    // even if the notify/save later in this round fails or is cut off.
-    if (persistFn) { try { await persistFn(cfg); } catch { } }
-    // Restock transition: this is coupon-search moment #2.
-    let coupon = parseCoupon(page.text);
-    if (!coupon.code && plan.order_url && plan.order_url !== plan.stock_url) {
+    if (verdict === "in" && plan.status !== "in" && !orderText &&
+        plan.order_url && plan.order_url !== plan.stock_url &&
+        !parseCoupon(page.text).code) {
+      // Coupon-search moment #2 also covers the order page.
       const orderPage = await fetchStockPage(fetchFn, plan.order_url);
-      if (orderPage.ok) coupon = parseCoupon(orderPage.text);
+      if (orderPage.ok) orderText = orderPage.text;
     }
-    plan.coupon = coupon.code;
-    plan.coupon_note = coupon.note;
-    plan.coupon_at = nowSec;
-    const res = await notifyFn(restockMessage(plan, nowSec), plan);
-    const delivered = !res || (res.ok && res.ok.length > 0) || !(res.failed && res.failed.length);
-    if (delivered) {
-      plan.status = "in";
-      notified.push(plan.id);
-    }
-    // Not delivered: status stays not-in so the next round retries the
-    // same restock instead of swallowing it.
+    // Known verdict: any queued probe task for this plan is moot.
+    cfg.probe_tasks = (cfg.probe_tasks || []).filter((t) => t.plan_id !== plan.id);
+    plan.last_error = "";
+    if (await applyRestockVerdict(cfg, plan, verdict, page.text, nowSec,
+      { notifyFn, persistFn, extraText: orderText })) notified.push(plan.id);
   }
   return { ran: true, checked, notified };
 }

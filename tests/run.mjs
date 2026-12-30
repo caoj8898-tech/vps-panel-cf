@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, runRestockTick, parseStock, parseCoupon, validatePublicUrl } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261230.9", "single VERSION constant is v20261230.9");
+    eq(VERSION, "v20261230.11", "single VERSION constant is v20261230.11");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -2345,17 +2345,41 @@ async function main() {
     ok(DASHBOARD_HTML.includes("ptrAllowed") && DASHBOARD_HTML.includes("松开刷新")
       && DASHBOARD_HTML.includes('d.version !== "__VERSION__"'),
       "mobile pull-to-refresh with version check present");
-    ok(DASHBOARD_HTML.includes('ptrShowVersion("已更新到 __VERSION__")')
-      && DASHBOARD_HTML.includes('ptrShowVersion("已是最新 __VERSION__")')
+    ok(DASHBOARD_HTML.includes('return "已更新到 " + ver;')
+      && DASHBOARD_HTML.includes('return "已是最新 " + ver;')
       && DASHBOARD_HTML.includes('localStorage.setItem("ptrPull"')
       && DASHBOARD_HTML.includes('localStorage.getItem("ptrPull")')
       && DASHBOARD_HTML.includes("overscroll-behavior-y: none")
       && DASHBOARD_HTML.includes("}, 2500);"),
       "pull-to-refresh shows version capsule ~2.5s (updated / latest), durable marker + native PTR disabled");
     ok(DASHBOARD_HTML.includes('localStorage.getItem("panelLastVersion")')
-      && DASHBOARD_HTML.includes('window.innerWidth > 520 && ptrLastVer')
-      && DASHBOARD_HTML.includes('ptrVerNum("__VERSION__") > ptrVerNum(ptrLastVer)'),
-      "desktop refresh shows updated capsule only when version newer");
+      && DASHBOARD_HTML.includes("ptrVersionMsg(ptrPull, ptrLastVer"),
+      "version capsule decision uses pull marker + last-seen version on both mobile and desktop");
+    {
+      // Simulate the exact first-pull transition: old page pulls, server
+      // already on new version, reload -> capsule must say updated on the
+      // FIRST pull, even if the pull marker was lost during reload.
+      const mv = DASHBOARD_HTML.match(/function ptrVerNum[\s\S]*?\n}/);
+      const mm = DASHBOARD_HTML.match(/function ptrVersionMsg[\s\S]*?\n}/);
+      ok(!!mv && !!mm, "ptr version decision helpers present");
+      const ptrVerNum = eval("(" + mv[0].replace("function ptrVerNum", "function") + ")");
+      const ptrVersionMsg = eval("(" + mm[0].replace("function ptrVersionMsg", "function") + ")");
+      const now = Date.now();
+      ok(ptrVersionMsg({ v: "v20261230.9", t: now }, "v20261230.9", "v20261230.10", 390, now) === "已更新到 v20261230.10",
+        "first pull old->new shows updated immediately");
+      ok(ptrVersionMsg(null, "v20261230.9", "v20261230.10", 390, now) === "已更新到 v20261230.10",
+        "marker lost in reload: last-seen version still shows updated on mobile");
+      ok(ptrVersionMsg({ v: "v20261230.10", t: now }, "v20261230.10", "v20261230.10", 390, now) === "已是最新 v20261230.10",
+        "pull when already latest shows latest");
+      ok(ptrVersionMsg(null, "v20261230.10", "v20261230.10", 390, now) === null,
+        "mobile normal open same version: no capsule");
+      ok(ptrVersionMsg(null, "v20261230.9", "v20261230.10", 1280, now) === "已更新到 v20261230.10",
+        "desktop refresh to newer version shows updated");
+      ok(ptrVersionMsg(null, "v20261230.10", "v20261230.10", 1280, now) === null,
+        "desktop same version: no capsule");
+      ok(ptrVersionMsg(null, null, "v20261230.10", 390, now) === null,
+        "first ever open: no capsule");
+    }
     ok(DASHBOARD_HTML.includes("#ptr { position: fixed;")
       && DASHBOARD_HTML.includes("pointer-events: none; transition: transform .18s ease; }")
       && DASHBOARD_HTML.includes("@media (prefers-color-scheme: dark) { #ptr {"),
@@ -2382,6 +2406,136 @@ async function main() {
       ok(DASHBOARD_HTML.includes(".summary .countcap.hasoff { border-color: #f0b3ad; background: #fdf0ef; }")
         && DASHBOARD_HTML.includes(".con { color: #4ade80; }"),
         "capsule light/dark colours present");
+    }
+
+
+    // ---- Probe-agent restock fetch （代查） ----
+    {
+      const cfgP = normalizeRestock({ enabled: true, interval_min: 20, seeded: true, plans: [
+        { id: "gc", name: "绿云 BudgetKVMAZ-2", note: "凤凰城", price: 25, enabled: true, status: "out",
+          stock_url: "https://stock.example.com/gc", order_url: "https://shop.example.com/cart?pid=1" },
+      ]});
+      const blockedFetch = async () => new Response("Just a moment...", { status: 403 });
+      let pNotify = [];
+      const pNotifyFn = async (text) => { pNotify.push(text); return { ok: ["serverchan"], failed: [] }; };
+      // No probe online: stays unknown with blocked reason, no queue.
+      await runRestockTick(cfgP, T0, { fetchFn: blockedFetch, notifyFn: pNotifyFn, probeAvailable: false });
+      eq(cfgP.plans[0].last_result, "unknown", "blocked no-probe: unknown");
+      ok(cfgP.plans[0].last_error.includes("被拦截"), "blocked no-probe: reason shown", cfgP.plans[0].last_error);
+      eq(cfgP.probe_tasks.length, 0, "blocked no-probe: nothing queued");
+      // Probe online: task queued with only the plan's own urls.
+      await runRestockTick(cfgP, T0 + 20 * 60, { fetchFn: blockedFetch, notifyFn: pNotifyFn, probeAvailable: true });
+      eq(cfgP.probe_tasks.length, 1, "blocked with probe: task queued");
+      eq(JSON.stringify(cfgP.probe_tasks[0].urls),
+        JSON.stringify(["https://stock.example.com/gc", "https://shop.example.com/cart?pid=1"]),
+        "probe task urls are the plan's own stock+order pages");
+      ok(cfgP.plans[0].last_error.includes("探针代查中"), "blocked with probe: UI says probe checking");
+      const nonce = cfgP.probe_tasks[0].nonce;
+      const taken1 = takeProbeTasks(cfgP, "dd", T0 + 20 * 60 + 30);
+      eq(taken1.length, 1, "first agent takes probe task");
+      eq(takeProbeTasks(cfgP, "cc", T0 + 20 * 60 + 40).length, 0, "second agent does not duplicate task");
+      // Forged result (wrong nonce / foreign url) rejected.
+      let pr = await applyProbeResults(cfgP, [{ nonce: "forged", plan_id: "gc",
+        pages: [{ url: "https://stock.example.com/gc", status: 200, text: "In Stock Order Now" }] }],
+        T0 + 21 * 60, { notifyFn: pNotifyFn });
+      eq(pr.applied, 0, "forged nonce probe result rejected");
+      eq(cfgP.plans[0].status, "out", "forged result does not change status");
+      // Real result: in stock + coupon -> notify, unseen, status in.
+      pr = await applyProbeResults(cfgP, [{ nonce, plan_id: "gc", pages: [
+        { url: "https://stock.example.com/gc", status: 200, text: "BudgetKVMAZ-2 In Stock" },
+        { url: "https://shop.example.com/cart?pid=1", status: 200, text: "Configure your server Root Password coupon: PROBE25" },
+        { url: "https://evil.example.com/x", status: 200, text: "Out of Stock" },
+      ]}], T0 + 22 * 60, { notifyFn: pNotifyFn });
+      eq(pr.applied, 1, "probe result applied");
+      eq(cfgP.plans[0].status, "in", "probe verdict in-stock applied");
+      ok(cfgP.plans[0].unseen, "probe restock sets unseen (green button)");
+      eq(cfgP.plans[0].coupon, "PROBE25", "probe restock coupon searched at transition");
+      eq(pNotify.length, 1, "probe restock notified once");
+      ok(pNotify[0].includes("PROBE25"), "probe notification carries coupon");
+      eq(cfgP.probe_tasks.length, 0, "probe task consumed");
+      ok(AGENT_SH.includes("restock_probe") && AGENT_SH.includes("run_restock_probe")
+        && AGENT_SH.includes("169.254.0.0/16") && !AGENT_SH.includes("eval "),
+        "agent probe fetch present, private ranges refused, no eval");
+    }
+
+    // ---- Backup round-trip: ALL settings identical after restore ----
+    {
+      const full = {
+        format: "vps-panel-cf", version: 2,
+        settings: {
+          dashboard_user: "boss", dashboard_password: await hashPassword("Boss!Pass1"),
+          site_title: "我的面板", bg_color: "#dfe9f5",
+          group_labels: { oracle: "甲骨文组", aws: "亚马逊组", vps: "普通组" },
+          home_groups: { custom: [{ id: "g1", name: "主力", members: ["dd"] }],
+            order: { oracle: [], aws: [], vps: ["cc", "dd"], g1: ["dd"] } },
+          alerts: { enabled: true, telegram: { bot_token: "123:fake-token", chat_id: "999" },
+            serverchan_sendkey: "SCTfake", webhook: "https://hook.example.com/x",
+            offline_min: 5, disk_pct: 90, traffic_pct: 85, expire_days: 7 },
+          quota_mode: "manual", quota_count_mode: "manual", quota_manual_count: 3,
+          monitor_paused: "0", monitor_paused_at: 0, monitor_resumed_at: 0, monitor_resume_fresh_at: 0,
+          serverchan_daily: JSON.stringify({ date: "2026-12-30", count: 2 }),
+          cf_usage: JSON.stringify({ date: "2026-12-30", requests: 12345 }),
+          browser_prefs: { home_view_mode: "kind", events_visible: "0",
+            cmp_excluded_servers: JSON.stringify(["cc"]) },
+          domain_reminders: { enabled: true, lead_months: 2, domains: [
+            { id: "d1", domain: "example.com", start: "2026-01-01", expiry: "2027-01-01", sent: {} } ] },
+          restock: { enabled: true, interval_min: 15, seeded: true, last_check_at: T0, plans: [
+            { id: "gc", name: "绿云 BudgetKVMAZ-2", note: "凤凰城 · 2核4G", price: 25, enabled: true,
+              stock_url: "https://stock.example.com/gc", order_url: "https://shop.example.com/cart?pid=1",
+              status: "in", last_result: "in", last_checked_at: T0, coupon: "SAVE25",
+              coupon_note: "年付优惠", coupon_at: T0, unseen: true, acked: false, last_error: "" },
+            { id: "rn", name: "RackNerd 黑五 1GB", note: "多机房", price: 15.98, enabled: false,
+              stock_url: "https://shop.example.com/rn", order_url: "",
+              status: "unknown", last_result: "unknown", last_checked_at: T0,
+              coupon: "", coupon_note: "", coupon_at: 0, unseen: false, acked: false,
+              last_error: "页面被拦截（403）" },
+          ]},
+        },
+        servers: [
+          { id: "dd", name: "DD", token: "tok-dd", country: "us", flag: "🇺🇸", tags: ["主力"],
+            quota_gb: 2048, quota_unit: "gib", net_mode: "both", reset_day: 1, period_tz: "utc",
+            expire_date: "2027-09-27", show_alive: true, server_type: "vps",
+            provider_manual: "DediRock", region_zh_manual: "洛杉矶", region_en_manual: "Los Angeles",
+            created: "2026-10-05", created_auto: "2026-10-05", created_manual: "2026-10-01",
+            last_ip: "107.174.123.59", last_ip4: "107.174.123.59", last_ip6: "",
+            os: "Ubuntu 24.04 LTS", arch: "x86_64", virt: "kvm",
+            vnstat_rx: 111, vnstat_tx: 222, vnstat_period: "2026-12-01",
+            used_offset: 333, used_offset_period: "2026-12-01", throttle_cleared_until: 0,
+            throttle: { enabled: true, pct: 80, mbps: 5 }, cutoff: { enabled: true, pct: 95 },
+            ip_geo: { ip: "107.174.123.59", provider: "DediRock", city_zh: "洛杉矶",
+              city_en: "Los Angeles", country: "us", ok: true, checked_at: T0 } },
+          { id: "cc", name: "CC", token: "tok-cc", quota_gb: 4096, quota_unit: "gib",
+            net_mode: "tx", reset_day: 1, expire_date: "2027-09-28", server_type: "vps" },
+        ],
+        monthly: [], bindings: [{ agent_id: "agent-dd-1", server_id: "dd" }],
+        state: [], events: [], sent_alerts: [],
+      };
+      const envB1 = makeEnv(); const { auth: authB1 } = await setupAdmin(envB1, "BackPass1!");
+      const impB1 = await importData(envB1.DB, full, T0);
+      ok(!impB1.error, "full-settings import ok", JSON.stringify(impB1));
+      const expB1 = await req(envB1, "/api/settings/export", { headers: authB1 });
+      // Wipe: brand-new panel, different login, import the export.
+      const envB2 = makeEnv(); const { auth: authB2 } = await setupAdmin(envB2, "OtherPass1!");
+      const impB2 = await importData(envB2.DB, expB1.json, T0);
+      ok(!impB2.error, "restore import ok", JSON.stringify(impB2));
+      const expB2 = await req(envB2, "/api/settings/export", { headers: authB2 });
+      const s1 = { ...expB1.json.settings }, s2 = { ...expB2.json.settings };
+      delete s1.dashboard_user; delete s1.dashboard_password;
+      delete s2.dashboard_user; delete s2.dashboard_password;
+      eq(JSON.stringify(s2), JSON.stringify(s1),
+        "backup round-trip: every setting identical (restock/groups/prefs/reminders/notify/quota)");
+      const canon = (v) => Array.isArray(v) ? v.map(canon)
+        : (v && typeof v === "object"
+          ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
+      eq(JSON.stringify(canon(expB2.json.servers)), JSON.stringify(canon(expB1.json.servers)),
+        "backup round-trip: servers identical incl. token/ip_geo/throttle/calibration");
+      eq(JSON.stringify(expB2.json.bindings), JSON.stringify(expB1.json.bindings),
+        "backup round-trip: agent bindings identical");
+      ok(!JSON.stringify(expB1.json).includes("session_secret"),
+        "backup carries no session secret (re-login after restore)");
+      eq(expB2.json.settings.restock.plans[0].unseen, true, "restock unseen survives backup");
+      eq(expB2.json.settings.restock.plans[0].coupon, "SAVE25", "restock coupon survives backup");
+      eq(expB2.json.settings.browser_prefs.home_view_mode, "kind", "browser prefs survive backup");
     }
 
     // Backup export/import carries restock.
