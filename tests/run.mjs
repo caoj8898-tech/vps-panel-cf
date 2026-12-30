@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, parsePlanInfo, altFreshness, stockHit } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, classifyPasteLine, parsePlanInfo, altFreshness, stockHit } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261230.21", "single VERSION constant is v20261230.21");
+    eq(VERSION, "v20261230.22", "single VERSION constant is v20261230.22");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -2091,6 +2091,38 @@ async function main() {
     ok(pInfo.note.includes("洛杉矶") && pInfo.note.includes("1核2G")
       && pInfo.note.includes("30G SSD"), "paste parse note");
     eq(pInfo.missing.length, 0, "paste parse nothing missing");
+    // His real copy order: name + stock count on one line, config
+    // lines after — "1 Gbps 网络端口，" must not win via its "GB".
+    const pasted2 = "促销 2 GB KVM VPS 洛杉矶\t0 个可用\n2 GB 内存,\n1 个 vCore CPU,\n"
+      + "30 GB 固态硬盘\n, 2 TB 月带宽,\n1 Gbps 网络端口,\n1 个 IPv4 地址\n"
+      + "每年 起价\n12.88 美元\n立即订购";
+    const pInfo2 = parsePastedText(pasted2);
+    eq(pInfo2.name, "促销 2 GB KVM VPS 洛杉矶", "paste name not config line (real order)");
+    eq(pInfo2.price, 12.88, "paste price (real order)");
+    eq(pInfo2.status, "out", "paste stock (real order)");
+    // Per-line semantic classifier: each line kind by scored features.
+    eq(classifyPasteLine("促销 2 GB KVM VPS 洛杉矶\t0 个可用").kind, "name", "classify name+stock line = name");
+    eq(classifyPasteLine("1 Gbps 网络端口,").kind, "config", "classify Gbps port = config");
+    eq(classifyPasteLine("2 GB 内存,").kind, "config", "classify RAM = config");
+    eq(classifyPasteLine("12.88 美元").kind, "price", "classify price line");
+    eq(classifyPasteLine("0 个可用").kind, "stock", "classify stock line");
+    eq(classifyPasteLine("优惠码 SAVE20").kind, "coupon", "classify coupon line");
+    // GreenCloud-style paste.
+    const gc = parsePastedText("BudgetKVMLA-2\nLos Angeles\n2 CPU cores\n4 GB RAM\n35 GB SSD\n4 TB Bandwidth\n$25.00 USD / year\nOut of Stock\nOrder Now");
+    eq(gc.name, "BudgetKVMLA-2", "gc paste name");
+    eq(gc.price, 25, "gc paste price");
+    eq(gc.status, "out", "gc paste stock");
+    ok(gc.note.includes("洛杉矶") && gc.note.includes("2核4G"), "gc paste note");
+    // SoftShellWeb-style paste.
+    const ssw = parsePastedText("USA-West-S2\nSan Jose\n2 vCPU\n2 GB RAM\n40 GB SSD\n3 TB Transfer\n$21.95 USD Annually\nIn Stock");
+    eq(ssw.name, "USA-West-S2", "ssw paste name");
+    eq(ssw.price, 21.95, "ssw paste price");
+    eq(ssw.status, "in", "ssw paste stock");
+    // RackNerd-style paste.
+    const rn = parsePastedText("1GB KVM VPS Black Friday\n1 vCore\n1 GB RAM\n20 GB SSD\n3 TB Bandwidth\n$15.98 / year\nOut of Stock");
+    ok(rn.name.includes("KVM VPS"), "rn paste name");
+    eq(rn.price, 15.98, "rn paste price");
+    eq(rn.status, "out", "rn paste stock");
     rr = await req(envR, "/api/restock/parse-text", { method: "POST", headers: authR,
       body: { text: pasted } });
     eq(rr.json.info.price, 12.88, "parse-text endpoint price");

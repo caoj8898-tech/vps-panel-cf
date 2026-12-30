@@ -527,7 +527,7 @@ export function parsePlanInfo(html, pageUrl = "") {
 
   const bits = [];
   for (const [zh, re] of LOCATIONS) if (re.test(text)) { bits.push(zh); break; }
-  const cpu = text.match(/(\d+)\s*个?\s*(?:cores?|vCPU|vCore|核)/i);
+  const cpu = text.match(/(\d+)\s*个?\s*(?:CPU\s*cores?|cores?|vCPU|vCore|核)/i);
   const ram = text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)\s*(?:RAM|内存|Memory)?\b/i);
   const disk = text.match(/(\d+)\s*GB\s*(?:SSD|NVMe|Disk|固态硬盘|硬盘|存储)/i);
   const bw = text.match(/(\d+(?:\.\d+)?)\s*(TB|GB)\s*(?:Bandwidth|Transfer|流量|\/\s*月|monthly)/i)
@@ -552,32 +552,100 @@ export function parsePlanInfo(html, pageUrl = "") {
 }
 
 // Third add-time method (Alex 2026-12-30): he copies text off the
-// merchant page and pastes it in. Same zh/en rules as auto-fetch;
-// plain text has no <title>/<h1>, so the plan name falls back to the
-// first line that reads like a plan name (not a price/stock/config
-// line). Nothing is fetched; the pasted text never leaves the panel.
+// merchant page and pastes it in. Per his correction this is NOT
+// "grab the first plausible line": every pasted line is classified
+// by scored features into 套餐名 / 配置 / 价格 / 库存 / 优惠码 / 其他，
+// then fields are assembled from the classified lines. A config
+// quantifier line ("1 Gbps 网络端口，") can never become the name
+// just because it contains "GB", and a name sharing its line with
+// the stock count ("促销 2 GB KVM VPS 洛杉矶  0 个可用") still wins
+// on product-word score. Nothing is fetched; text stays in panel.
+const CONFIG_FEATURES = [
+  /内存|\bRAM\b|Memory/i, /vCore|vCPU|\bCPU\b|核(?!心)/i,
+  /固态硬盘|硬盘|\bSSD\b|\bNVMe\b|Disk|存储/i,
+  /带宽|Bandwidth|Transfer|流量/i, /Gbps|Mbps|端口|Port\b/i,
+  /IPv4|IPv6|IP\s*地址/i, /\bTB\b.*(?:月|monthly)|月带宽/i,
+];
+const NAME_FEATURES = [
+  [/(?:^|\s)(?:VPS|KVM)(?:\s|$)/i, 4],
+  [/促销|promo|黑五|Black Friday|套餐|plan/i, 3],
+  [/[A-Za-z]{3,}[A-Za-z0-9]*[-_][A-Za-z0-9]+/, 3], // model token BudgetKVMLA-2 / USA-West-S2
+  [/\d+(?:\.\d+)?\s*(?:GB|G)\b/i, 1],
+  [/洛杉矶|圣何塞|凤凰城|芝加哥|Los Angeles|San Jose|Phoenix|Chicago/i, 1],
+];
+export function classifyPasteLine(rawLine) {
+  const line = String(rawLine || "").trim();
+  const scores = { name: 0, config: 0, price: 0, stock: 0, coupon: 0 };
+  if (!line) return { line, kind: "other", scores };
+  if (/(?:优惠码|coupon|promo\s*code|折扣码)/i.test(line)) scores.coupon += 5;
+  if (/(?:\d+\s*个可用|售罄|有货|缺货|无货|out of stock|in stock|sold out|available)/i.test(line)) scores.stock += 5;
+  if (/(?:每年|年付|起价|per year|\/year|\/yr|annually)/i.test(line)) scores.price += 3;
+  if (/(?:\$\s*\d|\d+(?:\.\d+)?\s*(?:美元|USD|元\/年))/i.test(line)) scores.price += 4;
+  for (const re of CONFIG_FEATURES) if (re.test(line)) scores.config += 2;
+  // A pure quantifier line ("2 GB 内存,", "1 Gbps 网络端口,") is config
+  // even though it carries GB; product words are what make a name.
+  for (const [re, w] of NAME_FEATURES) if (re.test(line)) scores.name += w;
+  if (/[,，]$/.test(line)) scores.config += 2;
+  if (line.length > 90) scores.name -= 3;
+  // Strong single-purpose lines first; name vs config by score.
+  let kind = "other";
+  if (scores.coupon >= 5) kind = "coupon";
+  else if (scores.price >= 4 && scores.name < 4) kind = "price";
+  else if (scores.stock >= 5 && scores.name < 4) kind = "stock";
+  else if (scores.name >= 4 && scores.name > scores.config) kind = "name";
+  else if (scores.config >= 2 && scores.config >= scores.name) kind = "config";
+  else if (scores.name >= 2) kind = "name";
+  else if (scores.price >= 3) kind = "price";
+  else if (scores.stock >= 5) kind = "stock";
+  return { line, kind, scores };
+}
 export function parsePastedText(rawText, pageUrl = "") {
-  const info = parsePlanInfo(String(rawText || "").slice(0, 65536), pageUrl);
-  if (!info.name) {
-    const lines = String(rawText || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const cand = lines.find((l) => l.length <= 80
-      && !/(可用|起价|美元|USD|\$|优惠码|coupon|内存|带宽|硬盘|IPv4|立即订购|order now)/i.test(l)
-      && /(GB|KVM|VPS|核|促销|promo|plan)/i.test(l))
-      || lines.find((l) => l.length >= 3 && l.length <= 60
-        && !/(可用|起价|美元|\$|优惠码|内存|带宽|硬盘|立即订购)/.test(l));
-    if (cand) {
-      info.name = cand.slice(0, 120);
-      info.missing = info.missing.filter((m) => m !== "套餐名");
-      // Re-judge stock with the name window now known.
-      if (info.status === "unknown") {
-        const st = parseStock(String(rawText || ""), info.name);
-        if (st !== "unknown") {
-          info.status = st;
-          info.missing = info.missing.filter((m) => m !== "当前库存");
-        }
-      }
-    }
+  const raw = String(rawText || "").slice(0, 65536);
+  const info = parsePlanInfo(raw, pageUrl);
+  const classified = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+    .map(classifyPasteLine);
+  const byKind = (k) => classified.filter((c) => c.kind === k);
+  // 套餐名： highest name score, earliest on tie; strip any trailing
+  // stock/price fragment sharing the line.
+  const nameCands = byKind("name")
+    .sort((a, b) => b.scores.name - a.scores.name);
+  if (nameCands.length) {
+    info.name = nameCands[0].line
+      .replace(/[\t ]*\d+\s*个可用.*$/, "")
+      .replace(/[\t ]*(?:每年\s*)?起价.*$/, "")
+      .trim().slice(0, 120);
   }
+  // 价格： from price lines first (annual wording wins via parsePlanInfo
+  // on just those lines), else keep the whole-text result.
+  const priceText = byKind("price").map((c) => c.line).join("\n");
+  if (priceText) {
+    const p = parsePlanInfo(priceText).price;
+    if (p !== null) info.price = p;
+  }
+  // 库存： stock lines decide; name-line stock fragment counts too.
+  const stockText = [...byKind("stock"), ...byKind("name")]
+    .map((c) => c.line).join("\n");
+  const st = parseStock(stockText || raw, info.name);
+  if (st !== "unknown") info.status = st;
+  // 优惠码： coupon lines only.
+  const couponText = byKind("coupon").map((c) => c.line).join("\n");
+  if (couponText) {
+    const c = parseCoupon(couponText);
+    if (c.code) { info.coupon = c.code; info.coupon_note = c.note; }
+  }
+  // 配置说明： assemble from config lines (+ name line for location).
+  const cfgText = classified
+    .filter((c) => ["name", "config", "other"].includes(c.kind))
+    .map((c) => c.line).join("\n");
+  if (cfgText) {
+    const n = parsePlanInfo(cfgText).note;
+    if (n) info.note = n;
+  }
+  info.missing = [];
+  if (!info.name) info.missing.push("套餐名");
+  if (!info.note) info.missing.push("机房/配置说明");
+  if (info.price === null) info.missing.push("价格");
+  if (info.status === "unknown") info.missing.push("当前库存");
   return info;
 }
 
