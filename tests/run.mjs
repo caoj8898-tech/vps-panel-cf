@@ -2184,6 +2184,30 @@ async function main() {
       "split-line ipv4 label/value/unit");
     eq(configMissingFromNote("洛杉矶 · 1核1G · 25G SSD · 4TB/月 · 1 Gb/s").length, 0,
       "hand-written Gb/s counts as bandwidth");
+    // Complete page scan (Alex 2026-12-30): visible text + input
+    // values + data attributes + JS/JSON all scanned, config five
+    // required + IP multi-wording. Root cause was wording-specific
+    // patterns + htmlToText dropping non-visible config.
+    for (const [label, page, want] of [
+      ["slider inputs + data attrs",
+        '<p>Los Angeles</p><input name="cpu" value="2"><input name="ram" value="2048">'
+        + '<input name="disk" value="40"><div data-bandwidth="3 TB" data-port="1 Gbps" data-ipv4="1"></div>'
+        + "<p>$21.95/year In Stock</p>",
+        ["2核2G", "40G SSD", "3TB/月", "1Gbps端口", "1个IPv4"]],
+      ["JS JSON data",
+        '<p>San Jose</p><script>var p={"cores":2,"ram":4096,"storage_gb":60,'
+        + '"transfer":"5 TB","port":"1000 Mbps","ipv6":"/64 subnet"}</script>'
+        + "<p>$25/year Out of Stock</p>",
+        ["2核4G", "60G SSD", "5TB/月", "1000Mbps端口", "IPv6 /64子网"]],
+      ["WHMCS wording",
+        "<p>Chicago 2 vCPU 2 GB RAM 30 GB SSD 15 TB Bandwidth 1 Gbps 1 IPv4 IPv6 supported $16/year Out of Stock</p>",
+        ["2核2G", "30G SSD", "15TB/月", "1Gbps端口", "1个IPv4", "有IPv6"]],
+    ]) {
+      const inf = parsePlanInfo(page, "https://example.com/plan");
+      for (const w of want)
+        ok(inf.note.includes(w), `complete scan ${label} -> ${w} (${inf.note})`);
+      eq(inf.missing_config.length, 0, `complete scan ${label} config complete`);
+    }
     eq(parseIpInfo("NAT IPv4, No IPv6").join(","), "NAT IPv4,无IPv6", "nat + no ipv6 explicit");
     eq(parseIpInfo("IPv6 only /64 子网").join(","), "无IPv4,IPv6 /64子网", "ipv6 only explicit");
     eq(parseIpInfo("不支持 IPv6，1 个 IPv4 地址").join(","), "1个IPv4,无IPv6", "zh no ipv6");

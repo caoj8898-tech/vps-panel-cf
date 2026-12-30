@@ -369,6 +369,29 @@ export function isGenericTitle(cand) {
     || /^create\s+(?:a\s+)?(?:vps|server|instance)$/i.test(s);
 }
 
+// Complete page scan (Alex 2026-12-30): root cause of missed fields
+// was twofold — patterns only knew specific wordings (Gbps but not
+// Gb/s, adjacent label+value but not split lines), and htmlToText
+// drops everything that is not visible text. Create pages keep the
+// real config in slider input values, data-* attributes and page
+// JS/JSON. Scan ALL of it: visible text first (wins on conflict),
+// then attribute values (name/id paired with value, data-*, title,
+// alt, aria-label) and script contents.
+export function pageScanText(raw) {
+  const src = String(raw || "");
+  const parts = [htmlToText(src)];
+  for (const tag of src.match(/<[^>]+>/g) || []) {
+    const nameM = tag.match(/(?:name|id)\s*=\s*["']([^"']+)["']/i);
+    const valM = tag.match(/\bvalue\s*=\s*["']([^"']*)["']/i);
+    if (nameM && valM) parts.push(nameM[1] + " " + valM[1]);
+    for (const a of tag.matchAll(/(data-[\w-]+|title|alt|aria-label|placeholder)\s*=\s*["']([^"']*)["']/gi))
+      parts.push(a[1] + " " + a[2]);
+  }
+  for (const sc of src.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi))
+    parts.push(decodeHtmlEntities(sc[1]).replace(/[<>{}"]/g, " "));
+  return parts.join(" \n ").replace(/\s+/g, " ").trim();
+}
+
 const OUT_MARKERS = ["out of stock", "sold out", "0 available", "0 个可用", "0个可用", "售罄", "缺货", "已售完", "无货", "暂时无货"];
 // WHMCS cart-add pages (RackNerd/GreenCloud order links) show no
 // "Order Now" when in stock: they show the configure form instead
@@ -572,7 +595,8 @@ export function parseIpInfo(text) {
     // value and unit split across lines — "IPV4 ADDRESS / 1 / IPs".
     || t.match(/ipv4\s*(?:address|addresses|地址)\s*[:：]?\s*(\d+)\s*(?:ips?|个)?\b/i)
     || t.match(/ipv4\s*(?:地址|addresses?|ips?)?\s*[:：x×]\s*(\d+)\s*(?:个)?/i)
-    || t.match(/ipv4\s*(?:地址)?\s*(\d+)\s*个/i);
+    || t.match(/ipv4\s*(?:地址)?\s*(\d+)\s*个/i)
+    || t.match(/ipv4\s*[:= ]\s*(\d+)\b(?!\s*(?:gb|mb|tb))/i);
   if (v4m) v4 = IP_WORD_NUM[String(v4m[1]).toLowerCase()] ?? parseInt(v4m[1], 10);
   if (noV4) bits.push("无IPv4");
   else if (v4) bits.push(`${v4}个IPv4`);
@@ -620,6 +644,10 @@ export function configMissingFromNote(note) {
 export function parsePlanInfo(html, pageUrl = "") {
   const raw = String(html || "");
   const text = htmlToText(raw);
+  // Config fields scan the complete page (visible + input values +
+  // data attributes + JS data); name/price/stock stay visible-only
+  // so script figures never become a price or a stock verdict.
+  const scan = pageScanText(raw);
   const missing = [];
   let name = "";
   const titleM = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
@@ -650,17 +678,22 @@ export function parsePlanInfo(html, pageUrl = "") {
   if (price === null) missing.push("价格");
 
   const bits = [];
-  for (const [zh, re] of LOCATIONS) if (re.test(text)) { bits.push(zh); break; }
-  const cpu = text.match(/(\d+)\s*个?\s*(?:CPU\s*cores?|cores?|vCPU|vCore|核)/i)
-    || text.match(/\bcores?\s*[:：]?\s*(\d+)\b/i);
+  for (const [zh, re] of LOCATIONS) if (re.test(scan)) { bits.push(zh); break; }
+  const cpu = scan.match(/(\d+)\s*个?\s*(?:CPU\s*cores?|cores?|vCPU|vCore|核)/i)
+    || scan.match(/\bcores?\s*[:：]?\s*(\d+)\b/i)
+    || scan.match(/\bcpu\s*[:：=]?\s*(\d+)\s*(?:cores?)?\b/i);
   // RAM: labelled first, else a GB figure that is not disk/bandwidth
   // (CloudCone lists STORAGE beside RAM; grabbing the disk size as
   // memory — or missing the disk entirely — were both seen).
   // Value-before-label first ("4 GB RAM 35 GB SSD" must not read the
   // disk figure after the RAM label); label-first covers CloudCone.
-  const ram = text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)\s*(?:Dedicated\s+)?(?:RAM|内存|Memory)\b/i)
-    || text.match(/\bRAM\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:GB|G)\b/i)
-    || text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)\b(?!\s*(?:of\s+)?(?:Pure\s+|RAID-?10\s+|SSD|NVMe|Disk|Storage|固态硬盘|硬盘|存储|Bandwidth|Transfer|带宽|流量))/i);
+  const ramMb = scan.match(/(\d+)\s*MB\s*(?:RAM|内存|Memory)\b/i)
+    || scan.match(/\b(?:RAM|内存|Memory)\s*[:：=]?\s*(\d+)\s*MB\b/i)
+    || scan.match(/\b(?:ram|memory)(?:_mb)?\s*[:= ]\s*(\d{3,})\b/i);
+  const ram = scan.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)\s*(?:Dedicated\s+)?(?:RAM|内存|Memory)\b/i)
+    || scan.match(/\b(?:RAM|内存|Memory)\s*[:：=]?\s*(\d+(?:\.\d+)?)\s*(?:GB|G)\b/i)
+    || (ramMb ? [null, String(Math.round(parseInt(ramMb[1], 10) / 102.4) / 10).replace(/\.0$/, "")] : null)
+    || scan.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)\b(?!\s*(?:of\s+)?(?:Pure\s+|RAID-?10\s+|SSD|NVMe|Disk|Storage|固态硬盘|硬盘|存储|Bandwidth|Transfer|带宽|流量))/i);
   // Disk, real merchant wordings (CloudCone verified 2026-12-30 on
   // cloudcone.com/vps + hello.cloudcone.com plan pages): the size
   // and the disk word are NOT adjacent — "30 GB Pure SSD Disk",
@@ -669,20 +702,13 @@ export function parsePlanInfo(html, pageUrl = "") {
   // adjacent-only pattern missed every one of these on device.
   // Label-first first: "RAM 1 GB STORAGE 30 GB" must not read the
   // RAM figure as disk just because STORAGE follows it.
-  const disk = text.match(/(?:STORAGE|SSD|NVMe|Disk|固态硬盘|硬盘|存储)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:GBs?|G)\b/i)
-    || text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)s?\s+(?:of\s+)?(?:Pure\s+|RAID-?10\s+|SSD-?Cached\s+|Cached\s+)*(?:SSD|NVMe)\s*(?:Disk|Storage)?\b/i)
-    || text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)s?\s+(?:of\s+)?(?:Pure\s+|RAID-?10\s+)*(?:Disk|Storage|固态硬盘|硬盘|存储)/i)
-    // Create pages (CloudCone app create, verified 2026-12-30): the
-    // resource section is sliders/inputs, so the disk size never
-    // reaches the visible text — it lives in input values, data
-    // attributes or page JS. Scan the raw HTML for explicit
-    // disk/storage keys only (never "min/max" staff-note figures).
-    || raw.match(/(?:name|id)\s*=\s*["'][^"']*(?:disk|storage|ssd)[^"']*["'][^>]*\bvalue\s*=\s*["']?(\d+(?:\.\d+)?)/i)
-    || raw.match(/\bvalue\s*=\s*["']?(\d+(?:\.\d+)?)["']?[^>]*(?:name|id)\s*=\s*["'][^"']*(?:disk|storage|ssd)/i)
-    || raw.match(/data-(?:disk|storage|ssd)(?:-gb)?\s*=\s*["']?(\d+(?:\.\d+)?)/i)
-    || raw.match(/["']?(?:disk|storage|ssd)(?:_gb|Gb|GB)?["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)\b/i);
-  const bw = text.match(/(\d+(?:\.\d+)?)\s*(TB)\s*(?:Bandwidth|Transfer|流量|\/\s*月|monthly)?/i)
-    || text.match(/(\d+(?:\.\d+)?)\s*(GB)\s*(?:Bandwidth|Transfer|流量|\/\s*月|monthly)/i);
+  const disk = scan.match(/(?:STORAGE|SSD|NVMe|Disk|固态硬盘|硬盘|存储)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:GBs?|G)\b/i)
+    || scan.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)s?\s+(?:of\s+)?(?:Pure\s+|RAID-?10\s+|SSD-?Cached\s+|Cached\s+)*(?:SSD|NVMe)\s*(?:Disk|Storage)?\b/i)
+    || scan.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)s?\s+(?:of\s+)?(?:Pure\s+|RAID-?10\s+)*(?:Disk|Storage|固态硬盘|硬盘|存储)/i)
+    || scan.match(/\b(?:disk|storage|ssd)(?:_gb|Gb|GB)?\s*[:= ]\s*(\d+(?:\.\d+)?)\b/i);
+  const bw = scan.match(/(\d+(?:\.\d+)?)\s*(TB)\s*(?:Bandwidth|Transfer|流量|\/\s*(?:月|mo|month)|monthly|per month)?/i)
+    || scan.match(/(\d+(?:\.\d+)?)\s*(GB)\s*(?:Bandwidth|Transfer|流量|\/\s*(?:月|mo|month)|monthly|per month)/i)
+    || scan.match(/(?:Bandwidth|Transfer|月流量|流量)\s*[:：=]?\s*(\d+(?:\.\d+)?)\s*(TB|GB)\b/i);
   if (cpu && ram) bits.push(`${cpu[1]}核${ram[1]}G`);
   else if (cpu) bits.push(`${cpu[1]}核`);
   else if (ram) bits.push(`${ram[1]}G内存`);
@@ -692,13 +718,13 @@ export function parsePlanInfo(html, pageUrl = "") {
   // "1 Gbps 网络端口" -> 1Gbps端口， beside the monthly bandwidth.
   // CloudCone writes it "4 TB/月，1 Gb/s" (screenshot 2026-12-30),
   // so Gb/s / Mb/s / Gbit/s count too, normalized to Gbps/Mbps.
-  const port = text.match(/(\d+(?:\.\d+)?)\s*(Gbps|Mbps|Gb\/s|Mb\/s|Gbit\/s|Mbit\/s)\b/i);
+  const port = scan.match(/(\d+(?:\.\d+)?)\s*(Gbps|Mbps|Gb\/s|Mb\/s|Gbit\/s|Mbit\/s)\b/i);
   if (port) bits.push(`${port[1]}${/^(?:g)/i.test(port[2]) ? "Gbps" : "Mbps"}端口`);
   // IP info belongs in the config string too (Alex 2026-12-30):
   // how many IPv4 addresses, whether IPv6 exists. Only what the
   // page actually states — no mention, no entry, never guessed.
   // Shared by fetch/probe/paste via this one parser.
-  for (const b of parseIpInfo(text)) bits.push(b);
+  for (const b of parseIpInfo(scan)) bits.push(b);
   const note = bits.join(" · ").slice(0, 200);
   if (!note) missing.push("机房/配置说明");
 
