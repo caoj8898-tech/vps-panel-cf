@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261230.15", "single VERSION constant is v20261230.15");
+    eq(VERSION, "v20261230.16", "single VERSION constant is v20261230.16");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -2006,6 +2006,22 @@ async function main() {
     eq(rr.json.ok, false, "auto-fetch failure reported");
     ok(rr.json.info.missing.length >= 4 && rr.json.error.includes("手动"),
       "auto-fetch failure lists missing + manual fill hint");
+    // Dedirock promo category (Alex): page walled 403 -> slug fills
+    // name + city, price/stock reported missing, never silent.
+    rr = await req(envR, "/api/restock/fetch-info", { method: "POST", headers: authR,
+      body: { url: "https://billing.dedirock.com/index.php/store/promo-vps-los-angeles" },
+      fetchFn: failFetch });
+    eq(rr.json.ok, false, "dedirock walled fetch reported");
+    eq(rr.json.info.name, "Promo VPS Los Angeles", "dedirock slug name filled");
+    eq(rr.json.info.note, "洛杉矶", "dedirock slug city filled");
+    ok(rr.json.info.missing.includes("价格") && rr.json.info.missing.includes("当前库存")
+      && rr.json.error.includes("403"), "dedirock missing price/stock + blocked reason");
+    ok(DASHBOARD_HTML.includes("event.key===\\'Enter\\'") && DASHBOARD_HTML.includes("fetchRestockInfo()"),
+      "stock url enter triggers auto-fetch");
+    ok(DASHBOARD_HTML.includes("获取中…正在读取库存页") && DASHBOARD_HTML.includes("已填：")
+      && DASHBOARD_HTML.includes("自动获取失败："), "fetch feedback: busy/filled/failed");
+    ok(DASHBOARD_HTML.includes("还不能保存：套餐名没填") && DASHBOARD_HTML.includes("rbad"),
+      "save validation prominent + field highlight");
     rr = await req(envR, "/api/restock/fetch-info", { method: "POST", headers: authR,
       body: { url: "http://10.0.0.5/store" }, fetchFn: fixtureFetch });
     eq(rr.status, 400, "auto-fetch ssrf rejected");

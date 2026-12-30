@@ -30,7 +30,7 @@ import { normalizeDomainReminders, domainReminderView, runDomainReminders, nextC
 export { normalizeDomainReminders, domainReminderView, runDomainReminders } from "./domain-reminders.js";
 import { geoView, geoNeedsLookup, lookupIpGeo, cleanIp, cleanGeoText } from "./ip-geo.js";
 export { geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh } from "./ip-geo.js";
-import { normalizeRestock, normalizeRestockPlan, restockView, runRestockTick, fetchStockPage, parsePlanInfo, validatePublicUrl, takeProbeTasks, applyProbeResults, RESTOCK_MAX_PLANS, RESTOCK_MIN_INTERVAL, RESTOCK_MAX_INTERVAL, RESTOCK_MANUAL_MIN_GAP_SEC } from "./restock.js";
+import { normalizeRestock, normalizeRestockPlan, restockView, runRestockTick, fetchStockPage, parsePlanInfo, planInfoFromUrl, validatePublicUrl, takeProbeTasks, applyProbeResults, RESTOCK_MAX_PLANS, RESTOCK_MIN_INTERVAL, RESTOCK_MAX_INTERVAL, RESTOCK_MANUAL_MIN_GAP_SEC } from "./restock.js";
 export { normalizeRestock, runRestockTick, parseStock, parseCoupon, parsePlanInfo, validatePublicUrl, DEFAULT_RESTOCK_PLANS, takeProbeTasks, applyProbeResults, queueProbeTask } from "./restock.js";
 import { ICON_512_B64, ICON_192_B64, APPLE_TOUCH_ICON_B64, FAVICON_B64 } from "./icons.js";
 export { VERSION };
@@ -2487,9 +2487,16 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     const v = validatePublicUrl(data.url || "");
     if (!v.ok) return json({ error: v.error }, 400);
     const page = await fetchStockPage(fetchFn, v.url);
-    if (!page.ok) return json({ ok: false, error: page.error + "，可以手动填写下面几项再保存",
-      info: { name: "", note: "", price: null, status: "unknown", coupon: "", coupon_note: "",
-        order_url: v.url, missing: ["套餐名", "机房/配置说明", "价格", "当前库存"] } });
+    if (!page.ok) {
+      const slug = planInfoFromUrl(v.url);
+      const missing = [];
+      if (!slug.name) missing.push("套餐名");
+      if (!slug.note) missing.push("机房/配置说明");
+      missing.push("价格", "当前库存");
+      return json({ ok: false, error: page.error + "，已按地址先填能填的，其余手动补",
+        info: { name: slug.name, note: slug.note, price: null, status: "unknown",
+          coupon: "", coupon_note: "", order_url: v.url, missing } });
+    }
     const info = parsePlanInfo(page.text, page.final_url || v.url);
     return json({ ok: true, info });
   }

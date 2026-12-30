@@ -475,6 +475,26 @@ export function parsePlanInfo(html, pageUrl = "") {
   };
 }
 
+// When the page itself is walled, still fill what the address slug
+// honestly carries (promo-vps-los-angeles -> "Promo VPS Los Angeles"
+// + 洛杉矶） so the form is never silently empty; price/stock stay
+// missing and are reported as such, never guessed.
+export function planInfoFromUrl(rawUrl) {
+  let slug = "";
+  try {
+    const parts = new URL(rawUrl).pathname.split("/").filter(Boolean);
+    slug = decodeURIComponent(parts[parts.length - 1] || "");
+  } catch { return { name: "", note: "" }; }
+  if (!/[a-z]/i.test(slug) || /^(index|store|cart|billing|plan|product)$/i.test(slug))
+    return { name: "", note: "" };
+  const words = slug.replace(/\.(php|html?)$/i, "").split(/[-_]+/).filter(Boolean);
+  const name = words.map((w) => /^(vps|kvm|ssd|nvme|la|sjc|az)$/i.test(w)
+    ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1)).join(" ").slice(0, 120);
+  let note = "";
+  for (const [zh, re] of LOCATIONS) if (re.test(slug.replace(/-/g, " "))) { note = zh; break; }
+  return { name, note };
+}
+
 export function restockMessage(plan, nowSec) {
   const lines = [`🔔 补货提醒：${plan.name} 有货了`];
   if (plan.note) lines.push(plan.note);
