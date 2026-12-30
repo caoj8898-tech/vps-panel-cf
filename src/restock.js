@@ -29,10 +29,12 @@ export const RESTOCK_MAX_REDIRECTS = 3;
 export const DEFAULT_RESTOCK_PLANS = [
   { id: "seed-gc-la", name: "绿云 BudgetKVMLA-2", note: "洛杉矶 · 2核4G · 35G SSD · 4TB/月", price: 25,
     stock_url: "https://stock.pickmyvps.com/store/greencloud/budgetkvmla-2-dyt43ywoot",
-    order_url: "https://greencloudvps.com/billing/cart.php?a=add&pid=1587" },
+    order_url: "https://greencloudvps.com/billing/cart.php?a=add&pid=1587",
+    fallback_url: "https://greencloudvps.com/billing/store/budget-kvm-sale" },
   { id: "seed-gc-sjc", name: "绿云 BudgetKVMSJC-2", note: "圣何塞 · 2核4G · 35G SSD · 4TB/月", price: 25,
     stock_url: "https://stock.pickmyvps.com/store/greencloud/budgetkvmsjc-2-p24b8l6n4u",
-    order_url: "https://greencloudvps.com/billing/cart.php?a=add&pid=837" },
+    order_url: "https://greencloudvps.com/billing/cart.php?a=add&pid=837",
+    fallback_url: "https://greencloudvps.com/billing/store/budget-kvm-sale" },
   { id: "seed-gc-az", name: "绿云 BudgetKVMAZ-2", note: "凤凰城 · 2核4G · 35G SSD · 4TB/月", price: 25,
     stock_url: "https://stock.pickmyvps.com/store/greencloud/budgetkvmaz-2-wo17t2h5c7",
     order_url: "https://greencloudvps.com/billing/store/budget-kvm-sale" },
@@ -68,6 +70,11 @@ export function normalizeRestockPlan(p) {
     price: cleanPrice(p.price),
     stock_url: stockUrl,
     order_url: cleanText(p.order_url, 600),
+    // fallback_url: third verdict source (e.g. the store category list
+    // page) tried when stock+order pages are both walled. Seed plans
+    // stored before this field existed get it backfilled by id.
+    fallback_url: cleanText(p.fallback_url, 600) ||
+      (DEFAULT_RESTOCK_PLANS.find((d) => d.id === id)?.fallback_url || ""),
     enabled: p.enabled !== false,
     status: ["in", "out", "unknown"].includes(p.status) ? p.status : "unknown",
     last_result: ["in", "out", "unknown", ""].includes(p.last_result) ? p.last_result : "",
@@ -88,7 +95,7 @@ export function normalizeRestockPlan(p) {
       (["in"].includes(p.status) && p.acked !== true),
     // last_error: short human reason shown beside 无法识别 (blocked /
     // no stock marker / fetch failure), cleared on a clean verdict.
-    last_error: cleanText(p.last_error, 80),
+    last_error: cleanText(p.last_error, 160),
   };
 }
 
@@ -117,10 +124,10 @@ export function normalizeRestock(raw) {
       if (!t || typeof t !== "object") return null;
       const planId = cleanText(t.plan_id, 64);
       const urls = (Array.isArray(t.urls) ? t.urls : [])
-        .map((u) => cleanText(u, 600)).filter((u) => validatePublicUrl(u).ok).slice(0, 2);
+        .map((u) => cleanText(u, 600)).filter((u) => validatePublicUrl(u).ok).slice(0, 3);
       const nonce = cleanText(t.nonce, 64);
       if (!planId || !urls.length || !nonce) return null;
-      return { plan_id: planId, urls, nonce,
+      return { plan_id: planId, name: cleanText(t.name, 120), urls, nonce,
         queued_at: Math.max(0, Math.trunc(Number(t.queued_at) || 0)),
         assigned_to: cleanText(t.assigned_to, 64),
         assigned_at: Math.max(0, Math.trunc(Number(t.assigned_at) || 0)),
@@ -193,7 +200,8 @@ export function validatePublicUrl(raw) {
 // the UI can say 页面被拦截（人机验证） and the fetch can retry.
 export function isChallengePage(text) {
   const t = String(text || "").slice(0, 20000).toLowerCase();
-  return t.includes("just a moment") || t.includes("请稍候") ||
+  return t.includes("just a moment") || t.includes("one moment, please") ||
+    t.includes("one moment please") || t.includes("请稍候") ||
     t.includes("attention required") || t.includes("cf-challenge") ||
     t.includes("challenge-platform") || t.includes("verify you are human") ||
     t.includes("checking your browser") || t.includes("enable javascript and cookies");
@@ -500,12 +508,12 @@ export async function applyRestockVerdict(cfg, plan, verdict, pageText, nowSec, 
 // read (bot wall). Only the plan's own configured public stock/order
 // URLs are ever queued; one task per plan, replaced each round.
 export function queueProbeTask(cfg, plan, nowSec) {
-  const urls = [plan.stock_url, plan.order_url]
+  const urls = [plan.stock_url, plan.order_url, plan.fallback_url]
     .filter((u, i, a) => u && a.indexOf(u) === i && validatePublicUrl(u).ok)
-    .slice(0, 2);
+    .slice(0, 3);
   if (!urls.length) return null;
   cfg.probe_tasks = (cfg.probe_tasks || []).filter((t) => t.plan_id !== plan.id);
-  const task = { plan_id: plan.id, urls,
+  const task = { plan_id: plan.id, name: plan.name, urls,
     nonce: `${plan.id}-${nowSec}-${Math.random().toString(36).slice(2, 8)}`,
     queued_at: nowSec, assigned_to: "", assigned_at: 0, tried: [] };
   cfg.probe_tasks.push(task);
@@ -522,7 +530,7 @@ export function takeProbeTasks(cfg, serverId, nowSec) {
     if ((t.tried || []).includes(serverId)) continue; // already failed here, rotate
     if (t.assigned_to && t.assigned_to !== serverId && nowSec - t.assigned_at < 600) continue;
     t.assigned_to = serverId; t.assigned_at = nowSec;
-    out.push({ plan_id: t.plan_id, urls: t.urls, nonce: t.nonce });
+    out.push({ plan_id: t.plan_id, name: t.name || "", urls: t.urls, nonce: t.nonce });
   }
   cfg.probe_tasks = (cfg.probe_tasks || []).filter((t) => nowSec - t.queued_at <= 3600);
   return out.slice(0, RESTOCK_MAX_PLANS);
@@ -544,7 +552,7 @@ export async function applyProbeResults(cfg, results, nowSec, { notifyFn, persis
       cfg.probe_tasks = cfg.probe_tasks.filter((t) => t !== task);
       continue;
     }
-    const pages = (Array.isArray(r.pages) ? r.pages : []).slice(0, 2)
+    const pages = (Array.isArray(r.pages) ? r.pages : []).slice(0, 3)
       .filter((pg) => pg && task.urls.includes(String(pg.url || "")))
       .map((pg) => ({ url: String(pg.url), status: Math.trunc(Number(pg.status) || 0),
         text: String(pg.text || "").slice(0, 65536) }));
@@ -563,18 +571,27 @@ export async function applyProbeResults(cfg, results, nowSec, { notifyFn, persis
       // probes) before giving up for this round. Staged reason tells
       // Alex exactly which stage it is stuck at.
       const blocked = pages.some((pg) => [401, 403, 429, 503].includes(pg.status) || isChallengePage(pg.text));
+      const stageOf = (pg) => {
+        const label = pg.url === plan.stock_url ? "库存页"
+          : pg.url === plan.order_url ? "下单页" : "备用页";
+        const why = [401, 403, 429, 503].includes(pg.status) ? `被拦截${pg.status}`
+          : isChallengePage(pg.text) ? "人机验证"
+          : pg.status >= 200 && pg.status < 300 ? "无标记" : `返回${pg.status || "失败"}`;
+        return label + why;
+      };
+      const stages = pages.map(stageOf).join("·");
       task.tried = [...new Set([...(task.tried || []), serverId].filter(Boolean))];
       plan.last_result = "unknown";
       plan.last_checked_at = nowSec;
       if (task.tried.length < Math.min(3, Math.max(1, probeCount))) {
         task.assigned_to = ""; task.assigned_at = 0;
-        plan.last_error = (blocked ? "页面被拦截" : "页面无库存标记")
-          + `（探针${task.tried.length}读不到，换探针代查中）`;
+        plan.last_error = (stages || (blocked ? "页面被拦截" : "页面无库存标记"))
+          + `，探针${task.tried.length}读不到，换探针代查中`;
       } else {
         cfg.probe_tasks = cfg.probe_tasks.filter((t) => t !== task);
-        plan.last_error = blocked
-          ? "页面被拦截（直抓和探针都读不到，等下一轮）"
-          : "页面无库存标记（直抓和探针都无标记，等下一轮）";
+        plan.last_error = (stages ? stages + "，" : "")
+          + (blocked ? "直抓和探针都读不到，等下一轮"
+                     : "直抓和探针都无标记，等下一轮");
       }
       continue;
     }
@@ -606,16 +623,27 @@ export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn, persistFn
     let verdict = page.ok ? parseStock(page.text, plan.name) : "unknown";
     let orderText = "";
     let blocked = !!page.blocked;
-    if (verdict === "unknown" && plan.order_url && plan.order_url !== plan.stock_url) {
-      // Stock page walled/unreadable (PickMyVPS & co. behind bot
-      // checks): the official order page carries the same verdict
-      // (WHMCS configure form = in stock, Out of Stock = sold out).
-      const orderPage = await fetchStockPage(fetchFn, plan.order_url);
-      if (orderPage.ok) {
-        orderText = orderPage.text;
-        const ov = parseStock(orderPage.text, plan.name);
-        if (ov !== "unknown") { page = orderPage; verdict = ov; }
-      } else if (orderPage.blocked) blocked = true;
+    // Per-address stage results, shown in the reason so a stuck plan
+    // says exactly which pages were walled (库存页403·下单页403·…).
+    const stageWhy = (pg, v) => pg.ok ? (v === "unknown" ? "无标记" : v)
+      : (pg.blocked ? (pg.status && pg.status !== 200 ? `被拦截${pg.status}` : "人机验证")
+                    : (pg.error || "抓取失败").replace(/^页面/, ""));
+    const stages = [`库存页${stageWhy(page, verdict)}`];
+    // Stock page walled/unreadable (PickMyVPS & co. behind bot
+    // checks): the official order page carries the same verdict
+    // (WHMCS configure form = in stock, Out of Stock = sold out);
+    // if that is walled too, the fallback page (store category list,
+    // judged by the window around the plan name) is the third source.
+    // Phoenix recovered via its category page while LA/SJC pid pages
+    // stayed walled, so category is a first-class stage, not a hack.
+    for (const [label, url] of [["下单页", plan.order_url], ["备用页", plan.fallback_url]]) {
+      if (verdict !== "unknown" || !url || url === plan.stock_url) continue;
+      const alt = await fetchStockPage(fetchFn, url);
+      const av = alt.ok ? parseStock(alt.text, plan.name) : "unknown";
+      stages.push(`${label}${stageWhy(alt, av)}`);
+      if (alt.ok && !orderText) orderText = alt.text;
+      if (av !== "unknown") { page = alt; verdict = av; }
+      else if (alt.blocked) blocked = true;
     }
     if (verdict === "unknown") {
       plan.last_checked_at = nowSec;
@@ -625,10 +653,7 @@ export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn, persistFn
       // ANY unknown verdict enters the probe stage, not only blocked
       // ones, so similar problems resolve themselves the same way.
       const queued = probeAvailable ? queueProbeTask(cfg, plan, nowSec) : null;
-      const stage = blocked
-        ? (page.ok ? "页面被拦截（人机验证）" : (page.error || "页面被拦截"))
-        : (!page.ok ? (page.error || "抓取失败") : "页面无库存标记");
-      plan.last_error = stage + (queued ? "，探针代查中"
+      plan.last_error = stages.join("·") + (queued ? "，探针代查中"
         : (probeAvailable ? "" : "，无在线探针"));
       continue; // keep prior status, never false-alert
     }

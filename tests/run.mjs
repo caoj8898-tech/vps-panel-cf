@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261230.13", "single VERSION constant is v20261230.13");
+    eq(VERSION, "v20261230.14", "single VERSION constant is v20261230.14");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -2278,7 +2278,7 @@ async function main() {
       "blocked reason shown", cfgE.plans[0].last_error);
     await runRestockTick(cfgE, T0 + 20 * 60,
       { fetchFn: async () => new Response("<p>hello</p>"), notifyFn: uNotify });
-    eq(cfgE.plans[0].last_error, "页面无库存标记，无在线探针", "no-marker reason shown");
+    eq(cfgE.plans[0].last_error, "库存页无标记，无在线探针", "no-marker reason shown");
     await runRestockTick(cfgE, T0 + 40 * 60,
       { fetchFn: async () => new Response(pickOut), notifyFn: uNotify });
     eq(cfgE.plans[0].last_result, "out", "pickmyvps fixture verdict out in tick");
@@ -2313,7 +2313,7 @@ async function main() {
           enabled: true, status: "out" }] });
       await runRestockTick(cfgW2, T0, { notifyFn: uNotify,
         fetchFn: async () => new Response("<title>请稍候…</title>challenge-platform", { status: 200 }) });
-      eq(cfgW2.plans[0].last_error, "页面被拦截（人机验证），无在线探针", "200 challenge reason is blocked, not no-marker");
+      eq(cfgW2.plans[0].last_error, "库存页人机验证，无在线探针", "200 challenge reason is blocked, not no-marker");
       // Stock page walled, order page readable -> order verdict wins.
       const cfgW3 = normalizeRestock({ seeded: true, enabled: true, interval_min: 20,
         last_check_at: 0, plans: [{ id: "w3", name: "绿云 BudgetKVMLA-2",
@@ -2325,6 +2325,37 @@ async function main() {
           : new Response("cf", { status: 403 }) });
       eq(cfgW3.plans[0].last_result, "out", "order page fallback verdict when stock page walled");
       eq(cfgW3.plans[0].last_error, "", "fallback verdict clears blocked reason");
+      // LA/SJC reality: stock (PickMyVPS) + order (pid) both walled,
+      // category list page readable -> verdict from plan-name window.
+      const catPage = "<p>BudgetKVMSJC-2 Order Now $25</p><p>BudgetKVMLA-2 Out of Stock $25</p><p>BudgetKVMAZ-2 Out of Stock</p>";
+      const cfgW4 = normalizeRestock({ seeded: true, enabled: true, interval_min: 20,
+        last_check_at: 0, plans: [{ id: "seed-gc-la", name: "绿云 BudgetKVMLA-2",
+          stock_url: "https://example.com/stock", order_url: "https://example.com/order",
+          enabled: true, status: "out" }] });
+      ok(cfgW4.plans[0].fallback_url.includes("budget-kvm-sale"),
+        "seed LA plan fallback category url backfilled", cfgW4.plans[0].fallback_url);
+      await runRestockTick(cfgW4, T0, { notifyFn: uNotify, probeAvailable: true,
+        fetchFn: async (url) => String(url).includes("budget-kvm-sale")
+          ? new Response(catPage) : new Response("cf", { status: 403 }) });
+      eq(cfgW4.plans[0].last_result, "out", "category fallback verdict when stock+order walled");
+      eq(cfgW4.plans[0].last_error, "", "category verdict clears reason");
+      // All three walled (incl. One moment challenge) -> staged reason
+      // per address + probe queue carrying all three urls and the name.
+      const cfgW5 = normalizeRestock({ seeded: true, enabled: true, interval_min: 20,
+        last_check_at: 0, plans: [{ id: "seed-gc-sjc", name: "绿云 BudgetKVMSJC-2",
+          stock_url: "https://example.com/stock", order_url: "https://example.com/order",
+          enabled: true, status: "out" }] });
+      await runRestockTick(cfgW5, T0, { notifyFn: uNotify, probeAvailable: true,
+        fetchFn: async (url) => String(url).includes("budget-kvm-sale")
+          ? new Response("<title>One moment, please...</title>", { status: 200 })
+          : new Response("cf", { status: 403 }) });
+      eq(cfgW5.plans[0].last_error,
+        "库存页被拦截403·下单页被拦截403·备用页人机验证，探针代查中",
+        "per-address staged reason", cfgW5.plans[0].last_error);
+      eq(cfgW5.probe_tasks[0].urls.length, 3, "probe task carries stock+order+fallback");
+      eq(cfgW5.probe_tasks[0].name, "绿云 BudgetKVMSJC-2", "probe task carries plan name for snippet window");
+      ok(AGENT_SH.includes("one moment, please") && AGENT_SH.includes('snippet(text, t.get("name"'),
+        "agent snippet: challenge variant + plan-name window");
     }
     // Mobile restock button sits just below the domain-reminder line:
     // top:-48px (up 8px from -40), title row reserve unchanged.
