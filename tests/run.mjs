@@ -2125,6 +2125,33 @@ async function main() {
     ok(rn.name.includes("KVM VPS"), "rn paste name");
     eq(rn.price, 15.98, "rn paste price");
     eq(rn.status, "out", "rn paste stock");
+    // CloudCone-style paste: config-label lines only, no name line.
+    // "CORES" must never become the plan name; fallback assembles
+    // merchant + location/config. Deploy button + total = in stock.
+    eq(classifyPasteLine("CORES").kind, "config", "classify CORES label = config");
+    eq(classifyPasteLine("RAM").kind, "config", "classify RAM label = config");
+    eq(classifyPasteLine("STORAGE").kind, "config", "classify STORAGE label = config");
+    eq(classifyPasteLine("BANDWIDTH").kind, "config", "classify BANDWIDTH label = config");
+    eq(classifyPasteLine("1 CORES").kind, "config", "classify value+label = config");
+    eq(classifyPasteLine("登录部署").kind, "stock", "classify deploy button = stock");
+    const ccText = "位置\n加利福尼亚州洛杉矶 - DC4，每年 18.28 美元\nCORES\n1\nRAM\n1 GB\n"
+      + "BANDWIDTH\n4 TB\n总计\n每年18.28美元\n登录部署";
+    const cc = parsePastedText(ccText, "https://app.cloudcone.com/vps/522/create");
+    eq(cc.name, "CloudCone 洛杉矶 1核1G", "cloudcone fallback name merchant+loc+config");
+    ok(cc.name_note && cc.name_note.includes("可改"), "cloudcone fallback name says editable");
+    eq(cc.price, 18.28, "cloudcone paste price kept");
+    ok(cc.note.includes("洛杉矶") && cc.note.includes("1核1G") && cc.note.includes("4TB/月"),
+      "cloudcone paste note kept");
+    eq(cc.status, "in", "cloudcone deploy button + total = in stock");
+    eq(cc.missing.length, 0, "cloudcone paste nothing missing");
+    // Sold-out marker beats the deploy button.
+    const ccOut = parsePastedText(ccText + "\nOut of Stock",
+      "https://app.cloudcone.com/vps/522/create");
+    eq(ccOut.status, "out", "sold-out marker wins over deploy button");
+    eq(parseStock("<p>总计 每年18.28美元</p><button>登录部署</button>"), "in",
+      "deploy page verdict in");
+    eq(parseStock("<p>售罄 总计 每年18.28美元</p><button>登录部署</button>"), "out",
+      "deploy page sold-out priority");
     rr = await req(envR, "/api/restock/parse-text", { method: "POST", headers: authR,
       body: { text: pasted } });
     eq(rr.json.info.price, 12.88, "parse-text endpoint price");

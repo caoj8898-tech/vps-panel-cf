@@ -342,10 +342,24 @@ const OUT_MARKERS = ["out of stock", "sold out", "0 available", "0 个可用", "
 // "Out of Stock ... not available for ordering". The configure-form
 // phrases are the in-stock markers for those pages.
 const IN_MARKERS = ["add to cart", "order now", "in stock", "有货", "立即购买", "立即订购", "现在购买",
-  "configure your server", "choose billing cycle", "root password"];
+  "configure your server", "choose billing cycle", "root password",
+  "登录部署", "立即部署", "deploy now", "create vps", "创建 vps"];
+
+// Create/deploy pages (CloudCone, Alex 2026-12-30): no stock wording,
+// but the page lets you pick config, shows a total price and a
+// deploy/order button — that is in stock. A sold-out marker anywhere
+// on the page wins over the deploy button.
+const DEPLOY_BTN_RE = /登录部署|立即部署|部署服务器|deploy\s*now|create\s+(?:vps|server|instance)|创建\s*(?:vps|服务器|实例)/i;
+const TOTAL_PRICE_RE = /(?:总计|总价|合计|total)[^0-9$]{0,20}(?:\$\s*)?\d|\d+(?:\.\d+)?\s*(?:美元|usd)\s*(?:\/|每)?\s*年/i;
+function deployPageVerdict(t) {
+  if (!DEPLOY_BTN_RE.test(t) || !TOTAL_PRICE_RE.test(t)) return "";
+  return OUT_MARKERS.some((m) => t.includes(m)) ? "out" : "in";
+}
 
 function markerVerdict(text) {
   const t = text.toLowerCase();
+  const deploy = deployPageVerdict(t);
+  if (deploy) return deploy;
   const avail = t.match(/\b([1-9]\d*)\s*available\b/) || t.match(/([1-9]\d*)\s*个可用/);
   const hasOut = OUT_MARKERS.some((m) => t.includes(m));
   const hasIn = !!avail || IN_MARKERS.some((m) => t.includes(m));
@@ -377,6 +391,9 @@ export function parseStock(html, planName = "") {
     .replace(/有货\s*\d+(\.\d+)?\s*%/g, " ")
     .replace(/(上次|最近|补货)(补货|历史|记录|时段)/g, " ");
   if (!text) return "unknown";
+  // Deploy/create page (button + total): sold-out marker wins.
+  const deploy = deployPageVerdict(text.toLowerCase());
+  if (deploy) return deploy;
   // Name candidates, longest first: full name, name without the
   // provider word (store list pages print "SSD KVM 1GB", not
   // "TNAHosting SSD KVM 1GB"), trailing phrases, then distinctive
@@ -527,11 +544,13 @@ export function parsePlanInfo(html, pageUrl = "") {
 
   const bits = [];
   for (const [zh, re] of LOCATIONS) if (re.test(text)) { bits.push(zh); break; }
-  const cpu = text.match(/(\d+)\s*个?\s*(?:CPU\s*cores?|cores?|vCPU|vCore|核)/i);
-  const ram = text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)\s*(?:RAM|内存|Memory)?\b/i);
+  const cpu = text.match(/(\d+)\s*个?\s*(?:CPU\s*cores?|cores?|vCPU|vCore|核)/i)
+    || text.match(/\bcores?\s*[:：]?\s*(\d+)\b/i);
+  const ram = text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)\s*(?:RAM|内存|Memory)?\b/i)
+    || text.match(/\bRAM\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:GB|G)\b/i);
   const disk = text.match(/(\d+)\s*GB\s*(?:SSD|NVMe|Disk|固态硬盘|硬盘|存储)/i);
-  const bw = text.match(/(\d+(?:\.\d+)?)\s*(TB|GB)\s*(?:Bandwidth|Transfer|流量|\/\s*月|monthly)/i)
-    || text.match(/(\d+(?:\.\d+)?)\s*(TB)\b/i);
+  const bw = text.match(/(\d+(?:\.\d+)?)\s*(TB)\s*(?:Bandwidth|Transfer|流量|\/\s*月|monthly)?/i)
+    || text.match(/(\d+(?:\.\d+)?)\s*(GB)\s*(?:Bandwidth|Transfer|流量|\/\s*月|monthly)/i);
   if (cpu && ram) bits.push(`${cpu[1]}核${ram[1]}G`);
   else if (cpu) bits.push(`${cpu[1]}核`);
   else if (ram) bits.push(`${ram[1]}G内存`);
@@ -565,11 +584,22 @@ export function parsePlanInfo(html, pageUrl = "") {
 // the stock count ("促销 2 GB KVM VPS 洛杉矶  0 个可用") still wins
 // on product-word score. Nothing is fetched; text stays in panel.
 const CONFIG_FEATURES = [
-  /内存|\bRAM\b|Memory/i, /vCore|vCPU|\bCPU\b|核(?!心)/i,
-  /固态硬盘|硬盘|\bSSD\b|\bNVMe\b|Disk|存储/i,
+  /内存|\bRAM\b|Memory/i, /vCore|vCPU|\bCPU\b|\bcores?\b|核(?!心)/i,
+  /固态硬盘|硬盘|\bSSD\b|\bNVMe\b|Disk|Storage|存储/i,
   /带宽|Bandwidth|Transfer|流量/i, /Gbps|Mbps|端口|Port\b/i,
   /IPv4|IPv6|IP\s*地址/i, /\bTB\b.*(?:月|monthly)|月带宽/i,
+  /数据中心|Datacenter|机房|操作系统|Operating System/i,
 ];
+// Pure config-label lines (CloudCone-style pages are mostly these:
+// CORES / RAM / STORAGE / BANDWIDTH, alone or with just a value).
+// They are config, never a plan name — "CORES" was filled as the
+// name on device (Alex 2026-12-30).
+const CONFIG_LABEL = "(?:cores?|cpu|vcpu|vcore|ram|memory|storage|disk|ssd|nvme|bandwidth|transfer|traffic|port|ipv4|ipv6|location|datacenter|data\\s*center|region|os|operating\\s*system|billing(?:\\s*cycle)?|hostname|password|内存|硬盘|存储|带宽|流量|端口|机房|数据中心|位置|操作系统|计费周期)";
+const CONFIG_LABEL_LINE = new RegExp(
+  `^(?:${CONFIG_LABEL}\\s*[:：]?\\s*(?:\\d+(?:\\.\\d+)?\\s*(?:GB|TB|MB|G|T)?)?|\\d+(?:\\.\\d+)?\\s*(?:GB|TB|MB|G|T)?\\s*${CONFIG_LABEL})$`, "i");
+export function isConfigLabelLine(line) {
+  return CONFIG_LABEL_LINE.test(String(line || "").trim());
+}
 const NAME_FEATURES = [
   [/(?:^|\s)(?:VPS|KVM)(?:\s|$)/i, 4],
   [/促销|promo|黑五|Black Friday|套餐|plan/i, 3],
@@ -581,8 +611,15 @@ export function classifyPasteLine(rawLine) {
   const line = String(rawLine || "").trim();
   const scores = { name: 0, config: 0, price: 0, stock: 0, coupon: 0 };
   if (!line) return { line, kind: "other", scores };
+  if (isConfigLabelLine(line)) {
+    scores.config += 6;
+    return { line, kind: "config", scores };
+  }
   if (/(?:优惠码|coupon|promo\s*code|折扣码)/i.test(line)) scores.coupon += 5;
   if (/(?:\d+\s*个可用|售罄|有货|缺货|无货|out of stock|in stock|sold out|available)/i.test(line)) scores.stock += 5;
+  // Deploy/create button line = in-stock feature (total price on the
+  // page completes it in parseStock; sold-out markers win there).
+  if (DEPLOY_BTN_RE.test(line)) scores.stock += 5;
   if (/(?:每年|年付|起价|per year|\/year|\/yr|annually)/i.test(line)) scores.price += 3;
   if (/(?:\$\s*\d|\d+(?:\.\d+)?\s*(?:美元|USD|元\/年))/i.test(line)) scores.price += 4;
   for (const re of CONFIG_FEATURES) if (re.test(line)) scores.config += 2;
@@ -603,6 +640,47 @@ export function classifyPasteLine(rawLine) {
   else if (scores.stock >= 5) kind = "stock";
   return { line, kind, scores };
 }
+// No qualified name line (config-label pages like CloudCone): assemble
+// an honest fallback from merchant domain + location/config already
+// parsed, e.g. "CloudCone 洛杉矶 1核1G". Query strings are never used
+// (they can carry tokens); path slug only when it is a real plan slug.
+const MERCHANT_NAMES = [
+  [/cloudcone/i, "CloudCone"], [/dedirock/i, "DediRock"],
+  [/greencloud/i, "GreenCloud"], [/racknerd/i, "RackNerd"],
+  [/tnahosting/i, "TNAHosting"], [/softshellweb/i, "SoftShellWeb"],
+];
+function fallbackPlanName(pageUrl, note) {
+  let merchant = "", slugName = "";
+  try {
+    const u = new URL(pageUrl);
+    const host = u.hostname.replace(/^(?:www|app|my|billing|client|panel)\./i, "");
+    for (const [re, n] of MERCHANT_NAMES) if (re.test(host)) { merchant = n; break; }
+    if (!merchant) {
+      const label = host.split(".")[0].replace(/[-_]+/g, " ").trim();
+      if (/[a-z]/i.test(label))
+        merchant = label.replace(/\b\w/g, (c) => c.toUpperCase());
+    }
+    const generic = /^(?:vps|kvm|create|store|cart|billing|index|product|plan|order|checkout|client|app|server|instance|deploy)$/i;
+    const seg = u.pathname.split("/").filter(Boolean)
+      .map((s) => { try { return decodeURIComponent(s); } catch { return s; } })
+      .filter((s) => /[a-z]/i.test(s) && !/^\d+$/.test(s) && !generic.test(s))
+      .pop() || "";
+    if (seg && /[-_]/.test(seg))
+      slugName = seg.replace(/\.(php|html?)$/i, "").split(/[-_]+/).filter(Boolean)
+        .map((w) => /^(?:vps|kvm|ssd|nvme)$/i.test(w) ? w.toUpperCase()
+          : w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+  } catch { /* no usable address: note-only fallback below */ }
+  const bits = String(note || "").split(" · ").filter(Boolean);
+  const loc = bits.find((b) => LOCATIONS.some(([zh]) => zh === b)) || "";
+  const core = bits.find((b) => /\d+核/.test(b)) || "";
+  const parts = [merchant, loc, core].filter(Boolean);
+  if (merchant && (loc || core)) return parts.join(" ").slice(0, 120);
+  if (merchant && slugName) return `${merchant} ${slugName}`.slice(0, 120);
+  if (merchant) return `${merchant} VPS`;
+  if (loc || core) return [loc, core, "VPS"].filter(Boolean).join(" ");
+  return slugName;
+}
+
 export function parsePastedText(rawText, pageUrl = "") {
   const raw = String(rawText || "").slice(0, 65536);
   const info = parsePlanInfo(raw, pageUrl);
@@ -629,7 +707,10 @@ export function parsePastedText(rawText, pageUrl = "") {
   // 库存： stock lines decide; name-line stock fragment counts too.
   const stockText = [...byKind("stock"), ...byKind("name")]
     .map((c) => c.line).join("\n");
-  const st = parseStock(stockText || raw, info.name);
+  let st = parseStock(stockText || raw, info.name);
+  // Deploy-page verdict needs button + total together, which live on
+  // different lines: judge the whole pasted text as fallback.
+  if (st === "unknown") st = parseStock(raw, info.name);
   if (st !== "unknown") info.status = st;
   // 优惠码： coupon lines only.
   const couponText = byKind("coupon").map((c) => c.line).join("\n");
@@ -639,11 +720,20 @@ export function parsePastedText(rawText, pageUrl = "") {
   }
   // 配置说明： assemble from config lines (+ name line for location).
   const cfgText = classified
-    .filter((c) => ["name", "config", "other"].includes(c.kind))
+    .filter((c) => ["name", "config", "other", "price"].includes(c.kind))
     .map((c) => c.line).join("\n");
   if (cfgText) {
     const n = parsePlanInfo(cfgText).note;
     if (n) info.note = n;
+  }
+  // Config-label pages have no name line: never leave a label ("CORES")
+  // as the name — assemble merchant + location/config and say so.
+  if (!info.name || isConfigLabelLine(info.name)) {
+    const fb = fallbackPlanName(pageUrl, info.note);
+    if (fb) {
+      info.name = fb;
+      info.name_note = "套餐名是按商家+机房配置组装的，可改";
+    } else info.name = "";
   }
   info.missing = [];
   if (!info.name) info.missing.push("套餐名");
