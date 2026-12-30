@@ -526,9 +526,19 @@ export function parsePlanInfo(html, pageUrl = "") {
   let name = "";
   const titleM = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   const h1M = raw.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-  const cand = htmlToText(h1M?.[1] || "") || htmlToText(titleM?.[1] || "");
-  if (cand) name = cand.split(/\s+[|–—-]\s+|\s*\|\s*/)[0].trim().slice(0, 120);
-  if (!name) missing.push("套餐名");
+  // Config-label headings (CloudCone create page h1 = "CORES") are
+  // config, never a plan name — same rule as the paste classifier,
+  // applied here too because fetch-info/probe results use this path
+  // (Alex 2026-12-30: name stayed CORES on device at .25).
+  for (const candRaw of [h1M?.[1], titleM?.[1]]) {
+    const cand = htmlToText(candRaw || "")
+      .split(/\s+[|–—-]\s+|\s*\|\s*/)[0].trim().slice(0, 120);
+    if (cand && !isConfigLabelLine(cand)
+      && !/^(?:创建|新建)?\s*(?:VPS|服务器|实例)$/i.test(cand)
+      && !/^create\s+(?:a\s+)?(?:vps|server|instance)$/i.test(cand)) {
+      name = cand; break;
+    }
+  }
 
   let price = null;
   const annual = text.match(/\$\s*(\d+(?:\.\d{1,2})?)\s*(?:USD)?\s*(?:\/|per\s+)?\s*(?:year|yr|annually|annual|年)/i)
@@ -563,11 +573,21 @@ export function parsePlanInfo(html, pageUrl = "") {
   const note = bits.join(" · ").slice(0, 200);
   if (!note) missing.push("机房/配置说明");
 
+  // No qualified heading: assemble merchant + location/config, same
+  // fallback as paste parsing, instead of leaving a label/blank.
+  let name_note = "";
+  if (!name || isConfigLabelLine(name)) {
+    const fb = fallbackPlanName(pageUrl, note);
+    if (fb) { name = fb; name_note = "套餐名是按商家+机房配置组装的，可改"; }
+    else name = "";
+  }
+  if (!name) missing.push("套餐名");
+
   const status = parseStock(raw, name);
   if (status === "unknown") missing.push("当前库存");
   const coupon = parseCoupon(raw);
   return {
-    name, note, price, status,
+    name, name_note, note, price, status,
     coupon: coupon.code, coupon_note: coupon.note,
     order_url: pageUrl || "",
     missing,

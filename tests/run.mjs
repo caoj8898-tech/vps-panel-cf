@@ -2161,6 +2161,66 @@ async function main() {
     ok(DASHBOARD_HTML.includes("解析粘贴文字") && DASHBOARD_HTML.includes('id="rPaste"')
       && DASHBOARD_HTML.includes("/api/restock/parse-text"),
       "form paste box + parse button");
+    // Real-device regression (.25, Alex): name stayed "CORES". Paste
+    // path was fine; fetch-info/probe path (parsePlanInfo) took the
+    // page h1 "CORES" as the name with no label guard. Both paths and
+    // the actual frontend functions must land on the assembled name.
+    const ccPage = "<html><head><title>创建 VPS — CLOUDCONE</title></head><body>"
+      + "<h1>CORES</h1><p>加利福尼亚州洛杉矶 - DC4，每年 18.28 美元</p>"
+      + "<p>CORES 1 RAM 1 GB BANDWIDTH 4 TB</p><p>总计 每年18.28美元</p>"
+      + "<button>登录部署</button></body></html>";
+    const ccFetched = parsePlanInfo(ccPage, "https://app.cloudcone.com/vps/522/create");
+    eq(ccFetched.name, "CloudCone 洛杉矶 1核1G",
+      "fetch-info page h1 CORES never becomes plan name");
+    eq(ccFetched.status, "in", "fetch-info cloudcone deploy page in stock");
+    // Frontend actual code path: extract syncRestockForm /
+    // parsePastedRestock / rIsLabelName / applyFetchInfo from the
+    // served HTML and drive them with stub DOM + fetch returning the
+    // real server parse result, starting from a stale CORES name.
+    {
+      const grabFn = (name) => {
+        const i = DASHBOARD_HTML.indexOf("function " + name);
+        let d = 0; const j = DASHBOARD_HTML.indexOf("{", i);
+        for (let k = j; k < DASHBOARD_HTML.length; k++) {
+          if (DASHBOARD_HTML[k] === "{") d++;
+          if (DASHBOARD_HTML[k] === "}") { d--; if (!d) return DASHBOARD_HTML.slice(i, k + 1); }
+        }
+        return "";
+      };
+      const ccUrl = "https://app.cloudcone.com/vps/522/create";
+      const els = { rStockUrl: { value: ccUrl }, rName: { value: "CORES" },
+        rNote: { value: "" }, rPrice: { value: "" }, rStatus: { value: "unknown" },
+        rCoupon: { value: "" }, rOrderUrl: { value: "" }, rPaste: { value: ccText } };
+      const sandbox = {
+        restockAdd: { stock_url: ccUrl, name: "CORES", note: "", price: "",
+          status: "unknown", coupon: "", order_url: "", paste: ccText, msg: "", fetched: false },
+        document: { getElementById: (id) => els[id] || null },
+        renderRestockAdd: () => {},
+        fetch: async () => ({ json: async () => ({ ok: true, info: parsePastedText(ccText, ccUrl) }) }),
+      };
+      sandbox.rField = (id) => els[id] ? els[id].value.trim() : "";
+      const code = ["syncRestockForm", "parsePastedRestock", "rIsLabelName", "applyFetchInfo"]
+        .map(grabFn).join("\n");
+      ok(code.includes("rIsLabelName") && code.includes("/api/restock/parse-text"),
+        "frontend paste functions extracted from served HTML");
+      const run = new Function("sandbox",
+        "with (sandbox) { " + code + "; return { parsePastedRestock, applyFetchInfo }; }");
+      const fe = run(sandbox);
+      fe.parsePastedRestock();
+      await new Promise((r) => setTimeout(r, 30));
+      eq(sandbox.restockAdd.name, "CloudCone 洛杉矶 1核1G",
+        "frontend paste parse overwrites stale CORES name");
+      eq(sandbox.restockAdd.status, "in", "frontend paste parse stock in");
+      // Late probe result must also overwrite a stale label name, and
+      // a label name from any server path must never be filled.
+      sandbox.restockAdd.name = "CORES";
+      fe.applyFetchInfo({ ok: true, info: ccFetched }, true);
+      eq(sandbox.restockAdd.name, "CloudCone 洛杉矶 1核1G",
+        "frontend late probe result overwrites stale CORES");
+      sandbox.restockAdd.name = "";
+      fe.applyFetchInfo({ ok: true, info: { ...ccFetched, name: "CORES" } });
+      eq(sandbox.restockAdd.name, "", "frontend never fills label name CORES");
+    }
 
     // Add plan (manual values win), cap, delete.
     rr = await req(envR, "/api/restock", { method: "POST", headers: authR, body: {
