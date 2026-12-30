@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261230.17", "single VERSION constant is v20261230.17");
+    eq(VERSION, "v20261230.18", "single VERSION constant is v20261230.18");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -2430,13 +2430,28 @@ async function main() {
       eq(cfgStale.probe_tasks[0].urls.length, 4, "probe task carries four urls incl aggregator");
       ok(AGENT_SH.includes("[:4]") && AGENT_SH.includes("last checked"),
         "agent probe: four urls + freshness snippet");
-      // Desktop row layout: long reason wraps in a capped right
-      // column, left text keeps min width, new-stock marker nowrap.
-      ok(DASHBOARD_HTML.includes(".rerr { display: block;") && DASHBOARD_HTML.includes("max-width: 300px")
-        && !DASHBOARD_HTML.includes(".rerr { display: block; font-size: 11px; color: #d98a1f; margin-top: 2px; white-space: nowrap; }"),
-        "reason text wraps capped, not nowrap");
-      ok(DASHBOARD_HTML.includes("@media (min-width: 521px) { .rrow.plan .grow { min-width: 230px; }"),
-        "desktop left column min width");
+      // Row layout (Alex 2026-12-30): desktop single row like before
+      // (name/config left, status/switch/open/edit/delete right);
+      // yellow reason/diag drops to its own full-width line below.
+      ok(DASHBOARD_HTML.includes(".rstcol { display: block; text-align: right; flex: none; width: 230px; }")
+        && DASHBOARD_HTML.includes(".sheet.rsheet { max-width: 720px; }")
+        && DASHBOARD_HTML.includes(".rstcol { width: 165px; }")
+        && !DASHBOARD_HTML.includes("min-width: 230px")
+        && !DASHBOARD_HTML.includes("max-width: 300px"),
+        "reason wraps inside fixed right column like mobile, sheet widened, no squeeze");
+      // Immediate check (force) runs the same chain incl. aggregator.
+      const cfgForce = normalizeRestock({ seeded: true, enabled: true, interval_min: 20,
+        last_check_at: tnaNow, plans: [{ id: "seed-tna", name: "TNAHosting SSD KVM 1GB",
+          stock_url: "https://tnahosting.net/billing/index.php/store/kvm-ssd/ssd-kvm-1gb",
+          order_url: "https://tnahosting.net/billing/index.php/store/kvm-ssd/ssd-kvm-1gb",
+          enabled: true, status: "out", acked: true }] });
+      const forceRes = await runRestockTick(cfgForce, tnaNow + 60,
+        { notifyFn: uNotify, probeAvailable: true, force: true,
+          fetchFn: async (url) => String(url).includes("crowsnest")
+            ? new Response(agg("Dec 29, 2026")) : new Response("cf", { status: 403 }) });
+      ok(forceRes.ran && cfgForce.plans[0].last_result === "in"
+        && cfgForce.plans[0].last_diag.includes("聚合站200命中InStock"),
+        "immediate check executes aggregator fourth ring", cfgForce.plans[0].last_diag);
       ok(DASHBOARD_HTML.includes(".rnew { display: inline-block; white-space: nowrap;"),
         "new-stock marker stays one line");
     }
@@ -2490,7 +2505,7 @@ async function main() {
     ok(DASHBOARD_HTML.includes('class="racts"') && DASHBOARD_HTML.includes('class="ract1"')
       && DASHBOARD_HTML.includes('class="ract3"')
       && DASHBOARD_HTML.includes(".racts { flex-direction: column; align-items: flex-end;")
-      && DASHBOARD_HTML.includes(".rrow.plan .grow { flex: 1 1 auto; min-width: 0; }"),
+      && DASHBOARD_HTML.includes(".rrow.plan .grow { flex: 1 1 0; min-width: 0; }"),
       "mobile plan row: text left wide, controls stacked in rows right");
     ok(DASHBOARD_HTML.includes('class="rcoupon"') && DASHBOARD_HTML.includes("· 点我复制</button>")
       && DASHBOARD_HTML.includes("border: 1px dashed rgba(36,138,61,.6)")
