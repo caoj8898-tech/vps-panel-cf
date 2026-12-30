@@ -550,6 +550,47 @@ const LOCATIONS = [
   ["东京", /tokyo|东京/i], ["香港", /hong kong|香港/i],
 ];
 
+// IP info for the config string: IPv4 count + IPv6 presence, only
+// when the page states it (Alex 2026-12-30). Real wordings:
+// "1 IPv4", "2x IPv4", "1 个 IPv4 地址", "1 Dedicated IPv4",
+// "IPv4: 1", "NAT IPv4", "No IPv4 / IPv6 only / 纯IPv6";
+// "IPv6 supported/included", "支持 IPv6", "有 IPv6", "IPv6 /64
+// subnet", "/64 子网", "16 IPv6 addresses", "No IPv6 / 不支持
+// IPv6". Bare nav/footer mentions ("IPv6" alone) do not count.
+const IP_WORD_NUM = { one: 1, two: 2, three: 3, four: 4, five: 5 };
+export function parseIpInfo(text) {
+  const t = String(text || "");
+  const bits = [];
+  const v6Only = /ipv6[\s-]*only|纯\s*ipv6|仅\s*ipv6/i.test(t);
+  const noV4 = v6Only || /(?:no|without|not\s+include[ds]?)\s+(?:dedicated\s+)?ipv4|ipv4\s*(?:not\s+(?:available|included|supported)|unavailable)|(?:无|没有|不支持|不含)\s*ipv4/i.test(t);
+  const noV6 = /(?:no|without|not\s+include[ds]?)\s+ipv6|ipv6\s*(?:not\s+(?:available|included|supported)|unavailable)|(?:无|没有|不支持|不含)\s*ipv6/i.test(t);
+  // IPv4 count: explicit number next to IPv4, either side.
+  let v4 = null;
+  const v4m = t.match(/(?<![A-Za-z0-9\/])(\d+)\s*(?:x|×)?\s*(?:个)?\s*(?:dedicated\s+)?ipv4\b/i)
+    || t.match(/\b(one|two|three|four|five)\s+(?:dedicated\s+)?ipv4\b/i)
+    || t.match(/ipv4\s*(?:地址|addresses?|ips?)?\s*[:：x×]\s*(\d+)\s*(?:个)?/i)
+    || t.match(/ipv4\s*(?:地址)?\s*(\d+)\s*个/i);
+  if (v4m) v4 = IP_WORD_NUM[String(v4m[1]).toLowerCase()] ?? parseInt(v4m[1], 10);
+  if (noV4) bits.push("无IPv4");
+  else if (v4) bits.push(`${v4}个IPv4`);
+  else if (/\bnat\s*(?:ipv4|ip)\b|ipv4\s*nat|共享\s*ipv4/i.test(t)) bits.push("NAT IPv4");
+  else if (/(?:dedicated|static|public)\s+ipv4|ipv4\s*(?:address\s+)?(?:included|available)|ipv4\s*[:：]\s*(?:yes|有|支持)|(?:含|包含|提供|有)\s*(?:\d+\s*个\s*)?ipv4|ipv4\s*地址|ipv4\s*(?:\+|&|\/)\s*ipv6/i.test(t))
+    bits.push("含IPv4");
+  // IPv6: subnet size wins ("IPv6 /64"), then address count, then
+  // explicit support wording. "/64" is a subnet, never 64 addresses.
+  const subnet = t.match(/ipv6[^0-9]{0,16}\/\s*(48|56|64|80|96|112|120|128)\b/i)
+    || t.match(/\/\s*(48|56|64|80|96|112|120|128)\s*(?:ipv6|子网|subnet)/i);
+  const v6count = !subnet && (t.match(/(?<![A-Za-z0-9\/])(\d+)\s*(?:x|×)?\s*(?:个)?\s*ipv6\s*(?:地址|addresses?)?\b/i)
+    || t.match(/ipv6\s*(?:地址|addresses?)?\s*[:：x×]\s*(\d+)\s*(?:个)?/i));
+  if (noV6 && !subnet && !v6count) bits.push("无IPv6");
+  else if (subnet) bits.push(`IPv6 /${subnet[1]}子网`);
+  else if (v6count) bits.push(`${v6count[1]}个IPv6`);
+  else if (v6Only
+    || /ipv6\s*(?:supported|support|included|available|ready|enabled|地址)|ipv6\s*[:：]\s*(?:yes|有|支持|available)|(?:支持|有|含|包含|提供)\s*ipv6|ipv4\s*(?:\+|&|and|和|与|\/)\s*ipv6|ipv6\s*(?:\+|&|and|和|与|\/)\s*ipv4|双栈/i.test(t))
+    bits.push("有IPv6");
+  return bits;
+}
+
 // Best-effort auto-fill from a stock/plan page. Every field is editable
 // afterwards; missing fields are reported by name so the UI can say
 // exactly what was not fetched instead of silently leaving blanks.
@@ -628,6 +669,11 @@ export function parsePlanInfo(html, pageUrl = "") {
   // "1 Gbps 网络端口" -> 1Gbps端口， beside the monthly bandwidth.
   const port = text.match(/(\d+(?:\.\d+)?)\s*(Gbps|Mbps)\b/i);
   if (port) bits.push(`${port[1]}${port[2].replace(/gbps/i, "Gbps").replace(/mbps/i, "Mbps")}端口`);
+  // IP info belongs in the config string too (Alex 2026-12-30):
+  // how many IPv4 addresses, whether IPv6 exists. Only what the
+  // page actually states — no mention, no entry, never guessed.
+  // Shared by fetch/probe/paste via this one parser.
+  for (const b of parseIpInfo(text)) bits.push(b);
   const note = bits.join(" · ").slice(0, 200);
   if (!note) missing.push("机房/配置说明");
 

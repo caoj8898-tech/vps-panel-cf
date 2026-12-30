@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, classifyPasteLine, parsePlanInfo, altFreshness, stockHit } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, classifyPasteLine, parsePlanInfo, parseIpInfo, altFreshness, stockHit } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -2148,6 +2148,25 @@ async function main() {
     const ccOut = parsePastedText(ccText + "\nOut of Stock",
       "https://app.cloudcone.com/vps/522/create");
     eq(ccOut.status, "out", "sold-out marker wins over deploy button");
+    // IP info in config note (Alex 2026-12-30): IPv4 count + IPv6
+    // presence, only when the page states it, same parser all paths.
+    ok(pInfo2.note.includes("1个IPv4"), "dedirock paste note carries 1 IPv4");
+    ok(!cc.note.includes("IPv"), "cloudcone no IP mention -> no IP in note, not guessed");
+    ok(!gc.note.includes("IPv"), "gc no IP mention -> no IP in note");
+    const gcIp = parsePastedText("BudgetKVMLA-2\nLos Angeles\n2 CPU cores\n4 GB RAM\n35 GB SSD\n4 TB Bandwidth\n1 IPv4\nIPv6 /64 subnet\n$25.00 USD / year\nOut of Stock");
+    ok(gcIp.note.includes("1个IPv4") && gcIp.note.includes("IPv6 /64子网"),
+      "gc paste note carries IPv4 count + IPv6 subnet");
+    const ccIp = parsePlanInfo("<h1>CORES</h1><p>Los Angeles CORES 1 RAM 1 GB STORAGE 30 GB BANDWIDTH 4 TB 2x IPv4 IPv6 supported $18.28/year</p>",
+      "https://app.cloudcone.com/vps/522/create");
+    ok(ccIp.note.includes("2个IPv4") && ccIp.note.includes("有IPv6"),
+      "cloudcone fetch note carries 2x IPv4 + IPv6 support");
+    eq(parseIpInfo("NAT IPv4, No IPv6").join(","), "NAT IPv4,无IPv6", "nat + no ipv6 explicit");
+    eq(parseIpInfo("IPv6 only /64 子网").join(","), "无IPv4,IPv6 /64子网", "ipv6 only explicit");
+    eq(parseIpInfo("不支持 IPv6，1 个 IPv4 地址").join(","), "1个IPv4,无IPv6", "zh no ipv6");
+    eq(parseIpInfo("16 IPv6 addresses").join(","), "16个IPv6", "ipv6 address count");
+    eq(parseIpInfo("2x IPv4 IPv6 supported").join(","), "2个IPv4,有IPv6", "ipv4 digit not read as ipv6 count");
+    eq(parseIpInfo("IPv6").length, 0, "bare IPv6 mention not guessed");
+    eq(parseIpInfo("2 CPU cores 4 GB RAM").length, 0, "no IP mention -> empty");
     eq(parseStock("<p>总计 每年18.28美元</p><button>登录部署</button>"), "in",
       "deploy page verdict in");
     eq(parseStock("<p>售罄 总计 每年18.28美元</p><button>登录部署</button>"), "out",
