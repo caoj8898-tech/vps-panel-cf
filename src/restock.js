@@ -594,15 +594,29 @@ export function parsePlanInfo(html, pageUrl = "") {
   // memory — or missing the disk entirely — were both seen).
   // Value-before-label first ("4 GB RAM 35 GB SSD" must not read the
   // disk figure after the RAM label); label-first covers CloudCone.
-  const ram = text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)\s*(?:RAM|内存|Memory)\b/i)
+  const ram = text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)\s*(?:Dedicated\s+)?(?:RAM|内存|Memory)\b/i)
     || text.match(/\bRAM\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:GB|G)\b/i)
-    || text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)\b(?!\s*(?:SSD|NVMe|Disk|Storage|固态硬盘|硬盘|存储|Bandwidth|Transfer|带宽|流量))/i);
-  // Disk both ways round: "30 GB SSD" / "30 GB STORAGE" and the
-  // label-first CloudCone layout "STORAGE 30 GB" / "SSD 30GB".
+    || text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)\b(?!\s*(?:of\s+)?(?:Pure\s+|RAID-?10\s+|SSD|NVMe|Disk|Storage|固态硬盘|硬盘|存储|Bandwidth|Transfer|带宽|流量))/i);
+  // Disk, real merchant wordings (CloudCone verified 2026-12-30 on
+  // cloudcone.com/vps + hello.cloudcone.com plan pages): the size
+  // and the disk word are NOT adjacent — "30 GB Pure SSD Disk",
+  // "27 GB of Pure SSD Disk", "55 GB of SSD-Cached Disk",
+  // "20 GB RAID-10 SSD Disk", "25 GB RAID-10 SSD". The old
+  // adjacent-only pattern missed every one of these on device.
   // Label-first first: "RAM 1 GB STORAGE 30 GB" must not read the
   // RAM figure as disk just because STORAGE follows it.
   const disk = text.match(/(?:STORAGE|SSD|NVMe|Disk|固态硬盘|硬盘|存储)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:GB|G)\b/i)
-    || text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)\s*(?:SSD|NVMe|Disk|Storage|固态硬盘|硬盘|存储)/i);
+    || text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)s?\s+(?:of\s+)?(?:Pure\s+|RAID-?10\s+|SSD-?Cached\s+|Cached\s+)*(?:SSD|NVMe)\s*(?:Disk|Storage)?\b/i)
+    || text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)s?\s+(?:of\s+)?(?:Pure\s+|RAID-?10\s+)*(?:Disk|Storage|固态硬盘|硬盘|存储)/i)
+    // Create pages (CloudCone app create, verified 2026-12-30): the
+    // resource section is sliders/inputs, so the disk size never
+    // reaches the visible text — it lives in input values, data
+    // attributes or page JS. Scan the raw HTML for explicit
+    // disk/storage keys only (never "min/max" staff-note figures).
+    || raw.match(/(?:name|id)\s*=\s*["'][^"']*(?:disk|storage|ssd)[^"']*["'][^>]*\bvalue\s*=\s*["']?(\d+(?:\.\d+)?)/i)
+    || raw.match(/\bvalue\s*=\s*["']?(\d+(?:\.\d+)?)["']?[^>]*(?:name|id)\s*=\s*["'][^"']*(?:disk|storage|ssd)/i)
+    || raw.match(/data-(?:disk|storage|ssd)(?:-gb)?\s*=\s*["']?(\d+(?:\.\d+)?)/i)
+    || raw.match(/["']?(?:disk|storage|ssd)(?:_gb|Gb|GB)?["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)\b/i);
   const bw = text.match(/(\d+(?:\.\d+)?)\s*(TB)\s*(?:Bandwidth|Transfer|流量|\/\s*月|monthly)?/i)
     || text.match(/(\d+(?:\.\d+)?)\s*(GB)\s*(?:Bandwidth|Transfer|流量|\/\s*月|monthly)/i);
   if (cpu && ram) bits.push(`${cpu[1]}核${ram[1]}G`);

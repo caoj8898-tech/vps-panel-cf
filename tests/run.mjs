@@ -2185,6 +2185,36 @@ async function main() {
       "generic zh title skipped, assembled name");
     ok(parsePlanInfo("<p>洛杉矶 1核 1GB内存 SSD 60GB</p>").note.includes("60G SSD"),
       "disk label-first SSD 60GB in note");
+    // Real CloudCone wordings (verified 2026-12-30, cloudcone.com/vps
+    // + hello.cloudcone.com): size and disk word not adjacent —
+    // .27 on device still missed the disk with adjacent-only match.
+    for (const [frag, want] of [
+      ["2 vCPU Cores 1 GB Dedicated RAM 30 GB Pure SSD Disk 4 TB/Mo Bandwidth", "30G SSD"],
+      ["1 vCPU Cores 1 GB Dedicated RAM 27 GB of Pure SSD Disk 3 TB/Mo Bandwidth", "27G SSD"],
+      ["1 vCPU Core 1 GB Dedicated RAM 55 GB of SSD-Cached Disk 4 TB/Mo Bandwidth", "55G SSD"],
+      ["1 vCPU Core 1 GB Dedicated RAM 20 GB RAID-10 SSD Disk 3 TB/Mo Bandwidth", "20G SSD"],
+      ["Storage 25 GB RAID-10 SSD Bandwidth 3000 GB", "25G SSD"],
+    ]) {
+      const inf = parsePlanInfo(`<p>洛杉矶 ${frag}</p>`,
+        "https://app.cloudcone.com/vps/522/create");
+      ok(inf.note.includes(want), `real cloudcone disk wording -> ${want} (${inf.note})`);
+      if (frag.includes("RAM"))
+        ok(inf.note.includes("核1G"), `real cloudcone ram kept (${inf.note})`);
+    }
+    // Create page: disk size only in input value / JS data (sliders),
+    // visible text has no disk figure at all.
+    const ccSlider = "<title>Create VPS &mdash; CLOUDCONE</title>"
+      + "<p>洛杉矶 CORES 1 RAM 1 GB BANDWIDTH 4 TB 总计 每年18.28美元</p>"
+      + "<input type=\"range\" name=\"disk\" value=\"30\">"
+      + "<button>登录部署</button>";
+    ok(parsePlanInfo(ccSlider, "https://app.cloudcone.com/vps/522/create")
+      .note.includes("30G SSD"), "create page disk from input value");
+    const ccJs = "<title>Create VPS &mdash; CLOUDCONE</title>"
+      + "<p>洛杉矶 CORES 1 RAM 1 GB BANDWIDTH 4 TB 总计 每年18.28美元</p>"
+      + "<script>var plan={cores:1,ram:1,disk:45,bandwidth:4};</script>"
+      + "<button>登录部署</button>";
+    ok(parsePlanInfo(ccJs, "https://app.cloudcone.com/vps/522/create")
+      .note.includes("45G SSD"), "create page disk from page JS data");
     // Frontend actual code path: extract syncRestockForm /
     // parsePastedRestock / rIsLabelName / applyFetchInfo from the
     // served HTML and drive them with stub DOM + fetch returning the
