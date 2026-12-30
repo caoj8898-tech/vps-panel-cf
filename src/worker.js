@@ -599,7 +599,7 @@ export async function maybeResumeFresh(db, settings, nowSec, fetchFn = fetch) {
 
 // ---------- HTTP helpers ----------
 function json(obj, status = 200, extra = {}) {
-  return new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...extra } });
+  return new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...extra } });
 }
 function html(body, status = 200, extra = {}) {
   return new Response(body, { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache, no-store, must-revalidate", ...extra } });
@@ -882,7 +882,7 @@ async function statePayload(db, settings, nowSec, fetchFn = fetch) {
   if (monitor.paused) for (const v of views) { v.online = false; v.paused = true; }
   const events = ((await db.prepare("SELECT ts, server_id, kind, text FROM events ORDER BY ts DESC, id DESC LIMIT 30").all()).results || []);
   const pairing = monitor.paused ? [] : ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts LIMIT 50").all()).results || []);
-  return { servers: views, events, pairing, quota, monitor, domain_reminder_enabled: domainRemindersOf(settings).enabled, restock_unseen: restockOf(settings).plans.filter((p) => p.unseen).length, group_labels: groupLabelsOf(settings), home_groups: homeGroupsOf(settings) };
+  return { version: VERSION, servers: views, events, pairing, quota, monitor, domain_reminder_enabled: domainRemindersOf(settings).enabled, restock_unseen: restockOf(settings).plans.filter((p) => p.unseen).length, group_labels: groupLabelsOf(settings), home_groups: homeGroupsOf(settings) };
 }
 
 // ---------- history / compare ----------
@@ -1751,6 +1751,10 @@ async function runRestockCronTick(db, settings, nowSec, fetchFn) {
   const before = JSON.stringify(cfg);
   const res = await runRestockTick(cfg, nowSec, {
     fetchFn,
+    persistFn: async (c) => {
+      settings.restock = JSON.stringify(c);
+      await setSetting(db, "restock", settings.restock);
+    },
     notifyFn: async (text) => {
       const r = await notify(settings, text, fetchFn, { db, nowSec });
       if (r.ok.length) await addEvent(db, "", "restock", text.split("\n")[0], nowSec);
@@ -2434,7 +2438,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
       // the home button stays green until every unseen plan is acked.
       const plan = findPlan();
       if (!plan) return json({ error: "套餐不存在" }, 404);
-      plan.unseen = false;
+      plan.unseen = false; plan.acked = true; // acked: never re-green this spell
     } else if (action === "delete_plan") {
       const plan = findPlan();
       if (!plan) return json({ error: "套餐不存在" }, 404);

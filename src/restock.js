@@ -77,7 +77,14 @@ export function normalizeRestockPlan(p) {
     // unseen: restocked and not yet acknowledged by tapping the plan's
     // 新货上架 marker. Stored server-side so the green home button and
     // the marker survive refresh and match across phone/desktop.
-    unseen: p.unseen === true,
+    // acked: Alex tapped this plan's 新货上架 marker for the current
+    // in-stock spell. Legacy migration: a plan already in stock with
+    // no unseen and never acked (restocked before unseen existed,
+    // e.g. under v20261230.2) gets unseen backfilled once so the home
+    // button turns green; ack records acked so it never revives.
+    acked: p.acked === true,
+    unseen: p.unseen === true ||
+      (["in"].includes(p.status) && p.acked !== true),
     // last_error: short human reason shown beside 无法识别 (blocked /
     // no stock marker / fetch failure), cleared on a clean verdict.
     last_error: cleanText(p.last_error, 80),
@@ -409,7 +416,7 @@ export function restockMessage(plan, nowSec) {
 // notifyFn(text, plan) -> {ok:[], failed:[]} like worker.notify.
 // Coupon search happens ONLY on a sold-out -> in-stock transition here
 // (the other moment is add-time auto-fetch in the API layer).
-export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn }) {
+export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn, persistFn }) {
   if (!cfg.enabled) return { ran: false, checked: 0, notified: [] };
   if (cfg.last_check_at && nowSec - cfg.last_check_at < cfg.interval_min * 60)
     return { ran: false, checked: 0, notified: [] };
@@ -433,10 +440,15 @@ export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn }) {
       continue; // keep prior status, never false-alert
     }
     plan.last_error = "";
-    if (verdict === "out") { plan.status = "out"; plan.unseen = false; continue; }
+    // Sell-out does NOT clear unseen: green button + marker stay until
+    // Alex taps the marker (ack), even if it sells out again meanwhile.
+    if (verdict === "out") { plan.status = "out"; plan.acked = false; continue; }
     // verdict === "in"
     if (plan.status === "in") continue; // sustained stock: no repeat, unseen kept until acked
-    plan.unseen = true; // green button + 新货上架 marker until tapped
+    plan.unseen = true; plan.acked = false; // green button + marker until tapped
+    // Persist unseen BEFORE notifying: the green button must survive
+    // even if the notify/save later in this round fails or is cut off.
+    if (persistFn) { try { await persistFn(cfg); } catch { } }
     // Restock transition: this is coupon-search moment #2.
     let coupon = parseCoupon(page.text);
     if (!coupon.code && plan.order_url && plan.order_url !== plan.stock_url) {

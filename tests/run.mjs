@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261230.4", "single VERSION constant is v20261230.4");
+    eq(VERSION, "v20261230.5", "single VERSION constant is v20261230.5");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -2175,14 +2175,58 @@ async function main() {
     eq(ru.json.restock.unseen_count, 0, "all acked: button back to normal");
     stU = await req(envU, "/api/state", { headers: authU });
     eq(stU.json.restock_unseen, 0, "home state unseen cleared after all acked");
-    // sell-out clears unseen; restock again re-sets it
+    // sell-out must NOT clear unseen: green stays until ack tap
     uState = { a: "out", b: "in" };
     await runRestockTick(cfgU, T0 + 40 * 60, { fetchFn: uFetch, notifyFn: uNotify });
-    eq(cfgU.plans[0].unseen, false, "sell-out clears unseen");
+    eq(cfgU.plans[0].unseen, true, "sell-out keeps unseen until ack");
     eq(cfgU.plans[1].unseen, true, "other plan unseen untouched");
     uState = { a: "in", b: "in" };
     await runRestockTick(cfgU, T0 + 60 * 60, { fetchFn: uFetch, notifyFn: uNotify });
     eq(cfgU.plans[0].unseen, true, "restock again re-sets unseen");
+    // Regression (Alex real device): 方糖 alert arrived but button not
+    // green. unseen must be persisted BEFORE notify, survive notify
+    // failure and a later sell-out round; only ack clears it.
+    {
+      const cfgR = normalizeRestock({ seeded: true, enabled: true, interval_min: 20,
+        last_check_at: 0, plans: [{ id: "r1", name: "绿云 BudgetKVMAZ-2",
+          stock_url: "https://example.com/r", order_url: "https://example.com/r",
+          enabled: true, status: "out" }] });
+      let persistedUnseen = null;
+      await runRestockTick(cfgR, T0, {
+        fetchFn: async () => new Response("<p>Order Now 有货</p>"),
+        persistFn: async (c) => { persistedUnseen = c.plans[0].unseen; },
+        notifyFn: async () => ({ ok: [], failed: ["Server酱"] }) });
+      eq(persistedUnseen, true, "unseen persisted before notify");
+      eq(cfgR.plans[0].unseen, true, "notify failure still unseen (green)");
+      await runRestockTick(cfgR, T0 + 20 * 60, {
+        fetchFn: async () => new Response("<p>Out of Stock 售罄</p>"),
+        notifyFn: uNotify });
+      eq(cfgR.plans[0].unseen, true, "later sell-out round keeps green until ack");
+    }
+
+    // Legacy migration (Alex real device): TNAHosting restocked under
+    // v20261230.2 before unseen existed (.3), so stored status=in with
+    // no unseen and sustained stock never re-triggers. Upgrade must
+    // backfill unseen once; ack restores and reload never re-greens.
+    {
+      const legacy = normalizeRestock({ seeded: true, enabled: true, interval_min: 20,
+        last_check_at: T0, plans: [{ id: "seed-tna", name: "TNAHosting SSD KVM 1GB",
+          stock_url: "https://example.com/tna", order_url: "https://example.com/tna",
+          enabled: true, status: "in", last_result: "in" }] });
+      eq(legacy.plans[0].unseen, true, "legacy in-stock without unseen backfilled green");
+      const envL = makeEnv();
+      const { auth: authL } = await setupAdmin(envL, "LegacyPass1!");
+      await req(envL, "/api/restock", { headers: authL }); // seed defaults
+      // simulate stored legacy state via import-shaped settings write:
+      // ack flow is what must stick, so ack the backfilled plan shape
+      const cfgL = normalizeRestock(JSON.stringify(legacy));
+      cfgL.plans[0].unseen = false; cfgL.plans[0].acked = true;
+      eq(normalizeRestock(JSON.stringify(cfgL)).plans[0].unseen, false,
+        "acked legacy plan does not re-green on reload");
+      await runRestockTick(cfgL, T0 + 20 * 60, {
+        fetchFn: async () => new Response("<p>Order Now 有货</p>"), notifyFn: uNotify });
+      eq(cfgL.plans[0].unseen, false, "sustained stock after ack stays normal");
+    }
 
     // 无法识别 reasons: blocked vs no marker, cleared on clean verdict.
     const cfgE = normalizeRestock({ seeded: true, enabled: true, interval_min: 20,
@@ -2231,8 +2275,17 @@ async function main() {
       "restock button normal colour matches sort button");
     ok(DASHBOARD_HTML.includes(".restockbtn.unseen { background: #30d158"),
       "restock button green when unseen");
-    ok(DASHBOARD_HTML.includes("h1 .restockbtn { position: absolute; right: 0; top: 36px;"),
-      "mobile restock button on second row");
+    ok(DASHBOARD_HTML.includes("h1 .restockbtn { position: absolute; right: 0; top: -40px;"),
+      "mobile restock button on row above sort/gear");
+    ok(DASHBOARD_HTML.includes('class="redit"') && DASHBOARD_HTML.includes(">编辑</button>"),
+      "per-plan blue edit button present");
+    ok(DASHBOARD_HTML.indexOf('class="redit"') < DASHBOARD_HTML.indexOf('class="rdel"'),
+      "edit button left of delete");
+    ok(DASHBOARD_HTML.includes("等下一轮检查确认原因"),
+      "unknown without recorded reason still shows placeholder reason");
+    ok(DASHBOARD_HTML.includes("ptrAllowed") && DASHBOARD_HTML.includes("松开刷新")
+      && DASHBOARD_HTML.includes('d.version !== "__VERSION__"'),
+      "mobile pull-to-refresh with version check present");
     ok(DASHBOARD_HTML.includes("🟢 新货上架 · 点我确认"), "new-stock marker present");
     ok(DASHBOARD_HTML.includes("p.last_error"), "unknown reason rendered beside status");
 
