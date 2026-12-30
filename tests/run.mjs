@@ -2135,12 +2135,12 @@ async function main() {
     eq(classifyPasteLine("1 CORES").kind, "config", "classify value+label = config");
     eq(classifyPasteLine("登录部署").kind, "stock", "classify deploy button = stock");
     const ccText = "位置\n加利福尼亚州洛杉矶 - DC4，每年 18.28 美元\nCORES\n1\nRAM\n1 GB\n"
-      + "BANDWIDTH\n4 TB\n总计\n每年18.28美元\n登录部署";
+      + "STORAGE\n30 GB\nBANDWIDTH\n4 TB\n总计\n每年18.28美元\n登录部署";
     const cc = parsePastedText(ccText, "https://app.cloudcone.com/vps/522/create");
-    eq(cc.name, "CloudCone 洛杉矶 1核1G", "cloudcone fallback name merchant+loc+config");
+    eq(cc.name, "CloudCone 洛杉矶", "cloudcone fallback name merchant+loc only, no config");
     ok(cc.name_note && cc.name_note.includes("可改"), "cloudcone fallback name says editable");
     eq(cc.price, 18.28, "cloudcone paste price kept");
-    ok(cc.note.includes("洛杉矶") && cc.note.includes("1核1G") && cc.note.includes("4TB/月"),
+    ok(cc.note.includes("洛杉矶") && cc.note.includes("1核1G") && cc.note.includes("30G SSD") && cc.note.includes("4TB/月"),
       "cloudcone paste note kept");
     eq(cc.status, "in", "cloudcone deploy button + total = in stock");
     eq(cc.missing.length, 0, "cloudcone paste nothing missing");
@@ -2165,14 +2165,26 @@ async function main() {
     // path was fine; fetch-info/probe path (parsePlanInfo) took the
     // page h1 "CORES" as the name with no label guard. Both paths and
     // the actual frontend functions must land on the assembled name.
-    const ccPage = "<html><head><title>创建 VPS — CLOUDCONE</title></head><body>"
+    const ccPage = "<html><head><title>Create VPS &mdash; CLOUDCONE</title></head><body>"
       + "<h1>CORES</h1><p>加利福尼亚州洛杉矶 - DC4，每年 18.28 美元</p>"
-      + "<p>CORES 1 RAM 1 GB BANDWIDTH 4 TB</p><p>总计 每年18.28美元</p>"
+      + "<p>CORES 1 RAM 1 GB STORAGE 30 GB BANDWIDTH 4 TB</p><p>总计 每年18.28美元</p>"
       + "<button>登录部署</button></body></html>";
     const ccFetched = parsePlanInfo(ccPage, "https://app.cloudcone.com/vps/522/create");
-    eq(ccFetched.name, "CloudCone 洛杉矶 1核1G",
+    eq(ccFetched.name, "CloudCone 洛杉矶",
       "fetch-info page h1 CORES never becomes plan name");
     eq(ccFetched.status, "in", "fetch-info cloudcone deploy page in stock");
+    // Real-device regression (.26, Alex): title "Create VPS &mdash;
+    // CLOUDCONE" filled verbatim (entity undecoded, generic title not
+    // skipped) and config note missed the disk. Name = merchant +
+    // location only; STORAGE label+value lands in the note as SSD.
+    ok(!ccFetched.name.includes("&mdash;") && !/核/.test(ccFetched.name),
+      "fetch-info name has no entity and no config");
+    ok(ccFetched.note.includes("30G SSD"), "fetch-info note includes disk STORAGE 30 GB");
+    eq(parsePlanInfo("<title>创建 VPS — CLOUDCONE</title><p>洛杉矶 CORES 1 RAM 1 GB 30 GB STORAGE</p>",
+      "https://app.cloudcone.com/vps/522/create").name, "CloudCone 洛杉矶",
+      "generic zh title skipped, assembled name");
+    ok(parsePlanInfo("<p>洛杉矶 1核 1GB内存 SSD 60GB</p>").note.includes("60G SSD"),
+      "disk label-first SSD 60GB in note");
     // Frontend actual code path: extract syncRestockForm /
     // parsePastedRestock / rIsLabelName / applyFetchInfo from the
     // served HTML and drive them with stub DOM + fetch returning the
@@ -2208,18 +2220,20 @@ async function main() {
       const fe = run(sandbox);
       fe.parsePastedRestock();
       await new Promise((r) => setTimeout(r, 30));
-      eq(sandbox.restockAdd.name, "CloudCone 洛杉矶 1核1G",
+      eq(sandbox.restockAdd.name, "CloudCone 洛杉矶",
         "frontend paste parse overwrites stale CORES name");
       eq(sandbox.restockAdd.status, "in", "frontend paste parse stock in");
       // Late probe result must also overwrite a stale label name, and
       // a label name from any server path must never be filled.
       sandbox.restockAdd.name = "CORES";
       fe.applyFetchInfo({ ok: true, info: ccFetched }, true);
-      eq(sandbox.restockAdd.name, "CloudCone 洛杉矶 1核1G",
+      eq(sandbox.restockAdd.name, "CloudCone 洛杉矶",
         "frontend late probe result overwrites stale CORES");
       sandbox.restockAdd.name = "";
       fe.applyFetchInfo({ ok: true, info: { ...ccFetched, name: "CORES" } });
       eq(sandbox.restockAdd.name, "", "frontend never fills label name CORES");
+      fe.applyFetchInfo({ ok: true, info: { ...ccFetched, name: "Create VPS &mdash; CLOUDCONE" } });
+      eq(sandbox.restockAdd.name, "", "frontend never fills generic create title");
     }
 
     // Add plan (manual values win), cap, delete.

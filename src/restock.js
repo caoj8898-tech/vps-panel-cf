@@ -325,14 +325,48 @@ async function fetchStockPageOnce(fetchFn, rawUrl, ua, acceptLang) {
   return { ok: false, error: "跳转太多", text: "", final_url: url };
 }
 
+const HTML_ENTITIES = {
+  nbsp: " ", mdash: "—", ndash: "–", hellip: "…", middot: "·",
+  bull: "•", laquo: "«", raquo: "»", lsquo: "‘", rsquo: "’",
+  ldquo: "“", rdquo: "”", copy: "©", reg: "®", trade: "™",
+  deg: "°", lt: "<", gt: ">", quot: '"', apos: "'",
+};
+// Decode entities so titles like "Create VPS &mdash; CLOUDCONE" read
+// as written (Alex 2026-12-30: raw &mdash; filled as the plan name
+// and also broke the generic-title split). &amp; decodes last so
+// "&amp;mdash;" stays literal text, never double-decodes.
+export function decodeHtmlEntities(s) {
+  return String(s || "")
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => {
+      const n = parseInt(h, 16);
+      return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : " ";
+    })
+    .replace(/&#(\d+);/g, (_, d) => {
+      const n = parseInt(d, 10);
+      return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : " ";
+    })
+    .replace(/&([a-z]+);/gi, (m, name) =>
+      HTML_ENTITIES[name.toLowerCase()] ?? m)
+    .replace(/&amp;/gi, "&");
+}
+
 export function htmlToText(html) {
-  return String(html || "")
+  return decodeHtmlEntities(String(html || "")
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#39;/gi, "'")
+    .replace(/<[^>]+>/g, " "))
     .replace(/\s+/g, " ").trim();
+}
+
+// Generic create/deploy/order page titles are page furniture, never a
+// plan name — with or without a merchant suffix ("Create VPS —
+// CLOUDCONE", "创建 VPS — CLOUDCONE"). Such pages fall through to the
+// assembled merchant+location/config name.
+export function isGenericTitle(cand) {
+  const s = decodeHtmlEntities(String(cand || "")).trim();
+  return /^(?:create|deploy|order|configure|checkout|buy|创建|新建|部署|订购|购买|配置|开通)\s*(?:a\s+|the\s+|your\s+|new\s+)?(?:vps|server|instance|cloud\s*server|服务器|实例|主机|云服务器)\b/i.test(s)
+    || /^(?:创建|新建)?\s*(?:VPS|服务器|实例|云服务器)$/i.test(s)
+    || /^create\s+(?:a\s+)?(?:vps|server|instance)$/i.test(s);
 }
 
 const OUT_MARKERS = ["out of stock", "sold out", "0 available", "0 个可用", "0个可用", "售罄", "缺货", "已售完", "无货", "暂时无货"];
@@ -533,9 +567,8 @@ export function parsePlanInfo(html, pageUrl = "") {
   for (const candRaw of [h1M?.[1], titleM?.[1]]) {
     const cand = htmlToText(candRaw || "")
       .split(/\s+[|–—-]\s+|\s*\|\s*/)[0].trim().slice(0, 120);
-    if (cand && !isConfigLabelLine(cand)
-      && !/^(?:创建|新建)?\s*(?:VPS|服务器|实例)$/i.test(cand)
-      && !/^create\s+(?:a\s+)?(?:vps|server|instance)$/i.test(cand)) {
+    if (cand && !isConfigLabelLine(cand) && !isGenericTitle(cand)
+      && !isGenericTitle(htmlToText(candRaw || ""))) {
       name = cand; break;
     }
   }
@@ -556,9 +589,20 @@ export function parsePlanInfo(html, pageUrl = "") {
   for (const [zh, re] of LOCATIONS) if (re.test(text)) { bits.push(zh); break; }
   const cpu = text.match(/(\d+)\s*个?\s*(?:CPU\s*cores?|cores?|vCPU|vCore|核)/i)
     || text.match(/\bcores?\s*[:：]?\s*(\d+)\b/i);
-  const ram = text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)\s*(?:RAM|内存|Memory)?\b/i)
-    || text.match(/\bRAM\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:GB|G)\b/i);
-  const disk = text.match(/(\d+)\s*GB\s*(?:SSD|NVMe|Disk|固态硬盘|硬盘|存储)/i);
+  // RAM: labelled first, else a GB figure that is not disk/bandwidth
+  // (CloudCone lists STORAGE beside RAM; grabbing the disk size as
+  // memory — or missing the disk entirely — were both seen).
+  // Value-before-label first ("4 GB RAM 35 GB SSD" must not read the
+  // disk figure after the RAM label); label-first covers CloudCone.
+  const ram = text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)\s*(?:RAM|内存|Memory)\b/i)
+    || text.match(/\bRAM\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:GB|G)\b/i)
+    || text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)\b(?!\s*(?:SSD|NVMe|Disk|Storage|固态硬盘|硬盘|存储|Bandwidth|Transfer|带宽|流量))/i);
+  // Disk both ways round: "30 GB SSD" / "30 GB STORAGE" and the
+  // label-first CloudCone layout "STORAGE 30 GB" / "SSD 30GB".
+  // Label-first first: "RAM 1 GB STORAGE 30 GB" must not read the
+  // RAM figure as disk just because STORAGE follows it.
+  const disk = text.match(/(?:STORAGE|SSD|NVMe|Disk|固态硬盘|硬盘|存储)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:GB|G)\b/i)
+    || text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)\s*(?:SSD|NVMe|Disk|Storage|固态硬盘|硬盘|存储)/i);
   const bw = text.match(/(\d+(?:\.\d+)?)\s*(TB)\s*(?:Bandwidth|Transfer|流量|\/\s*月|monthly)?/i)
     || text.match(/(\d+(?:\.\d+)?)\s*(GB)\s*(?:Bandwidth|Transfer|流量|\/\s*月|monthly)/i);
   if (cpu && ram) bits.push(`${cpu[1]}核${ram[1]}G`);
@@ -573,12 +617,12 @@ export function parsePlanInfo(html, pageUrl = "") {
   const note = bits.join(" · ").slice(0, 200);
   if (!note) missing.push("机房/配置说明");
 
-  // No qualified heading: assemble merchant + location/config, same
+  // No qualified heading: assemble merchant + location, same
   // fallback as paste parsing, instead of leaving a label/blank.
   let name_note = "";
-  if (!name || isConfigLabelLine(name)) {
+  if (!name || isConfigLabelLine(name) || isGenericTitle(name)) {
     const fb = fallbackPlanName(pageUrl, note);
-    if (fb) { name = fb; name_note = "套餐名是按商家+机房配置组装的，可改"; }
+    if (fb) { name = fb; name_note = "套餐名是按商家+机房组装的，可改"; }
     else name = "";
   }
   if (!name) missing.push("套餐名");
@@ -662,7 +706,7 @@ export function classifyPasteLine(rawLine) {
 }
 // No qualified name line (config-label pages like CloudCone): assemble
 // an honest fallback from merchant domain + location/config already
-// parsed, e.g. "CloudCone 洛杉矶 1核1G". Query strings are never used
+// parsed, e.g. "CloudCone 洛杉矶". Query strings are never used
 // (they can carry tokens); path slug only when it is a real plan slug.
 const MERCHANT_NAMES = [
   [/cloudcone/i, "CloudCone"], [/dedirock/i, "DediRock"],
@@ -692,12 +736,12 @@ function fallbackPlanName(pageUrl, note) {
   } catch { /* no usable address: note-only fallback below */ }
   const bits = String(note || "").split(" · ").filter(Boolean);
   const loc = bits.find((b) => LOCATIONS.some(([zh]) => zh === b)) || "";
-  const core = bits.find((b) => /\d+核/.test(b)) || "";
-  const parts = [merchant, loc, core].filter(Boolean);
-  if (merchant && (loc || core)) return parts.join(" ").slice(0, 120);
+  // Assembled name = merchant + location only (Alex 2026-12-30):
+  // config like 1核1G belongs in the config note, never in the name.
+  if (merchant && loc) return `${merchant} ${loc}`.slice(0, 120);
   if (merchant && slugName) return `${merchant} ${slugName}`.slice(0, 120);
   if (merchant) return `${merchant} VPS`;
-  if (loc || core) return [loc, core, "VPS"].filter(Boolean).join(" ");
+  if (loc) return `${loc} VPS`;
   return slugName;
 }
 
@@ -747,12 +791,12 @@ export function parsePastedText(rawText, pageUrl = "") {
     if (n) info.note = n;
   }
   // Config-label pages have no name line: never leave a label ("CORES")
-  // as the name — assemble merchant + location/config and say so.
-  if (!info.name || isConfigLabelLine(info.name)) {
+  // as the name — assemble merchant + location and say so.
+  if (!info.name || isConfigLabelLine(info.name) || isGenericTitle(info.name)) {
     const fb = fallbackPlanName(pageUrl, info.note);
     if (fb) {
       info.name = fb;
-      info.name_note = "套餐名是按商家+机房配置组装的，可改";
+      info.name_note = "套餐名是按商家+机房组装的，可改";
     } else info.name = "";
   }
   info.missing = [];
