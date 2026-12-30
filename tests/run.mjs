@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, runRestockTick, parseStock, parseCoupon, validatePublicUrl } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261230.1", "single VERSION constant is v20261230.1");
+    eq(VERSION, "v20261230.2", "single VERSION constant is v20261230.2");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -1884,6 +1884,241 @@ async function main() {
     const exp = await req(envC, "/api/settings/export", { headers: authC });
     eq(exp.json.settings.home_groups.custom[0].name, "主力", "export carries custom groups");
   }
+  // --- restock reminder （补货提醒） ---
+  {
+    // UI anchors: blue button left of 排序 (float:right => DOM after sort),
+    // sheet + add form present, selected-segment blue untouched.
+    const sortAt = DASHBOARD_HTML.indexOf('id="sortBtn"');
+    const restockAt = DASHBOARD_HTML.indexOf('id="restockBtn"');
+    const cmpAt = DASHBOARD_HTML.indexOf('id="cmpBtn"');
+    ok(sortAt > -1 && restockAt > sortAt && cmpAt > restockAt,
+      "restock button between sort and compare (left of 排序 visually)");
+    ok(DASHBOARD_HTML.includes("🔔 补货提醒"), "restock button full label");
+    ok(DASHBOARD_HTML.includes('id="restockWrap"') && DASHBOARD_HTML.includes("补货提醒总开关")
+      && DASHBOARD_HTML.includes("＋ 新增盯货套餐") && DASHBOARD_HTML.includes("自动获取信息")
+      && DASHBOARD_HTML.includes("保存并开始盯"), "restock sheet + add form present");
+    ok(DASHBOARD_HTML.includes(".viewseg button.on { background: #2563eb"),
+      "manual/kind selected blue not regressed");
+
+    // Defaults: 7 seeded plans, switches on, exact recorded URLs, no
+    // LXC Two / Dedirock / CloudCone; deleted defaults never revive.
+    const envR = makeEnv();
+    const { auth: authR } = await setupAdmin(envR, "RestockPass1!");
+    let rr = await req(envR, "/api/restock", { headers: authR });
+    eq(rr.json.restock.plans.length, 7, "restock defaults: 7 plans seeded");
+    eq(rr.json.restock.enabled, true, "restock master switch default on");
+    eq(rr.json.restock.interval_min, 20, "restock interval default 20");
+    ok(rr.json.restock.plans.every((p) => p.enabled && p.stock_url && p.order_url && p.price > 0 && p.note),
+      "default plans: switches on, urls/price/note prefilled");
+    eq(rr.json.restock.plans.map((p) => p.name).join("|"),
+      "绿云 BudgetKVMLA-2|绿云 BudgetKVMSJC-2|绿云 BudgetKVMAZ-2|SoftShellWeb USA-West-S2|SoftShellWeb USA-China-S2|RackNerd 黑五 1GB|TNAHosting SSD KVM 1GB",
+      "default plan names exact");
+    eq(rr.json.restock.plans[2].stock_url,
+      "https://stock.pickmyvps.com/store/greencloud/budgetkvmaz-2-wo17t2h5c7",
+      "phoenix stock url from watch record");
+    ok(!JSON.stringify(rr.json.restock.plans).includes("LXC")
+      && !/dedirock|cloudcone/i.test(JSON.stringify(rr.json.restock.plans)),
+      "no LXC Two / Dedirock / CloudCone auto-added");
+    eq(normalizeRestock({ seeded: true, plans: [] }).plans.length, 0,
+      "seeded empty stays empty (deleted defaults do not revive)");
+
+    // Per-plan switch round-trip + isolation (3 plans checked).
+    const [p1, p2, p3] = rr.json.restock.plans;
+    rr = await req(envR, "/api/restock", { method: "POST", headers: authR,
+      body: { action: "toggle_plan", id: p2.id, enabled: false } });
+    eq(rr.json.restock.plans.find((p) => p.id === p2.id).enabled, false, "plan switch off saved");
+    eq(rr.json.restock.plans.find((p) => p.id === p1.id).enabled, true, "plan switch isolation: p1 untouched");
+    eq(rr.json.restock.plans.find((p) => p.id === p3.id).enabled, true, "plan switch isolation: p3 untouched");
+    rr = await req(envR, "/api/restock", { headers: authR }); // leave + return
+    eq(rr.json.restock.plans.find((p) => p.id === p2.id).enabled, false, "plan switch round-trip persists");
+    rr = await req(envR, "/api/restock", { method: "POST", headers: authR,
+      body: { action: "toggle_plan", id: p2.id, enabled: true } });
+    eq(rr.json.restock.plans.find((p) => p.id === p2.id).enabled, true, "plan switch back on");
+
+    // Master switch round-trip keeps per-plan states.
+    await req(envR, "/api/restock", { method: "POST", headers: authR,
+      body: { action: "toggle_plan", id: p1.id, enabled: false } });
+    rr = await req(envR, "/api/restock", { method: "POST", headers: authR,
+      body: { action: "toggle_master", enabled: false } });
+    eq(rr.json.restock.enabled, false, "master switch off saved");
+    eq(rr.json.restock.plans.find((p) => p.id === p1.id).enabled, false, "master off keeps plan off state");
+    eq(rr.json.restock.plans.find((p) => p.id === p2.id).enabled, true, "master off keeps plan on state");
+    rr = await req(envR, "/api/restock", { headers: authR });
+    eq(rr.json.restock.enabled, false, "master switch round-trip persists");
+    rr = await req(envR, "/api/restock", { method: "POST", headers: authR,
+      body: { action: "toggle_master", enabled: true } });
+    eq(rr.json.restock.enabled, true, "master switch back on");
+    eq(rr.json.restock.plans.find((p) => p.id === p1.id).enabled, false,
+      "master back on restores per-plan states");
+    await req(envR, "/api/restock", { method: "POST", headers: authR,
+      body: { action: "toggle_plan", id: p1.id, enabled: true } });
+
+    // Interval bounds.
+    rr = await req(envR, "/api/restock", { method: "POST", headers: authR,
+      body: { action: "set_interval", interval_min: 3 } });
+    eq(rr.status, 400, "interval below 5 rejected");
+    rr = await req(envR, "/api/restock", { method: "POST", headers: authR,
+      body: { action: "set_interval", interval_min: 30 } });
+    eq(rr.json.restock.interval_min, 30, "interval set saved");
+    await req(envR, "/api/restock", { method: "POST", headers: authR,
+      body: { action: "set_interval", interval_min: 20 } });
+
+    // SSRF guard.
+    eq(validatePublicUrl("http://127.0.0.1/admin").ok, false, "ssrf loopback rejected");
+    eq(validatePublicUrl("http://169.254.169.254/latest/meta-data").ok, false, "ssrf metadata rejected");
+    eq(validatePublicUrl("http://192.168.1.1/").ok, false, "ssrf private rejected");
+    eq(validatePublicUrl("http://[::1]/").ok, false, "ssrf ipv6 loopback rejected");
+    eq(validatePublicUrl("file:///etc/passwd").ok, false, "ssrf file scheme rejected");
+    eq(validatePublicUrl("https://example.com/store").ok, true, "public url allowed");
+
+    // Stock parsing: single-plan page, list page window, ambiguous.
+    eq(parseStock("<html><body>BudgetKVMAZ-2 售罄 $25/year</body></html>", "绿云 BudgetKVMAZ-2"),
+      "out", "parse sold out zh");
+    eq(parseStock("<html><body>USA-West-S2 0 Available x USA-China-S2 0 Available</body></html>",
+      "SoftShellWeb USA-West-S2"), "out", "parse list page window out");
+    eq(parseStock("<html><body>USA-West-S2 3 Available Order Now USA-China-S2 0 Available</body></html>",
+      "SoftShellWeb USA-West-S2"), "in", "parse list page window in for named plan");
+    eq(parseStock("<html><body>USA-West-S2 3 Available Order Now USA-China-S2 0 Available</body></html>",
+      "SoftShellWeb USA-China-S2"), "out", "parse list page other plan still out");
+    eq(parseStock("<html><body>hello world</body></html>", "x"), "unknown", "parse unknown page");
+
+    // Coupon parsing.
+    eq(parseCoupon("<p>Use coupon code: SAVE10NOW for 10% off</p>").code, "SAVE10NOW", "coupon parsed");
+    eq(parseCoupon("<p>优惠码：HELLO2026 年付可用</p>").code, "HELLO2026", "coupon parsed zh");
+    eq(parseCoupon("<p>no offers here</p>").code, "", "coupon none");
+
+    // Auto-fetch success (local fixture, no real merchant) + failure state.
+    const fixture = `<html><head><title>BudgetKVMXX-2 - Phoenix</title></head><body>
+      <h1>GreenCloud BudgetKVMXX-2</h1><p>Phoenix location 2 cores 4GB RAM 35GB SSD
+      4TB Bandwidth $25.00 USD Annually</p><p>Out of Stock</p>
+      <p>Coupon code: PHX2026</p></body></html>`;
+    const fixtureFetch = async () => new Response(fixture, { status: 200 });
+    rr = await req(envR, "/api/restock/fetch-info", { method: "POST", headers: authR,
+      body: { url: "https://example.com/store/plan" }, fetchFn: fixtureFetch });
+    eq(rr.json.info.name, "GreenCloud BudgetKVMXX-2", "auto-fetch name");
+    eq(rr.json.info.price, 25, "auto-fetch price");
+    eq(rr.json.info.status, "out", "auto-fetch status");
+    eq(rr.json.info.coupon, "PHX2026", "auto-fetch coupon at add time");
+    ok(rr.json.info.note.includes("凤凰城"), "auto-fetch location note");
+    const failFetch = async () => new Response("blocked", { status: 403 });
+    rr = await req(envR, "/api/restock/fetch-info", { method: "POST", headers: authR,
+      body: { url: "https://example.com/store/plan" }, fetchFn: failFetch });
+    eq(rr.json.ok, false, "auto-fetch failure reported");
+    ok(rr.json.info.missing.length >= 4 && rr.json.error.includes("手动"),
+      "auto-fetch failure lists missing + manual fill hint");
+    rr = await req(envR, "/api/restock/fetch-info", { method: "POST", headers: authR,
+      body: { url: "http://10.0.0.5/store" }, fetchFn: fixtureFetch });
+    eq(rr.status, 400, "auto-fetch ssrf rejected");
+
+    // Add plan (manual values win), cap, delete.
+    rr = await req(envR, "/api/restock", { method: "POST", headers: authR, body: {
+      action: "add_plan", name: "手改的名字", note: "洛杉矶 · 2核4G", price: 19.99,
+      stock_url: "https://example.com/store/plan", order_url: "https://example.com/order",
+      status: "out", coupon: "PHX2026", coupon_note: "" } });
+    eq(rr.json.restock.plans.length, 8, "add plan saved");
+    const added = rr.json.restock.plans[7];
+    eq(added.name, "手改的名字", "manual edit wins over auto-fetch");
+    eq(added.enabled, true, "added plan switch default on");
+    rr = await req(envR, "/api/restock", { method: "POST", headers: authR,
+      body: { action: "delete_plan", id: added.id } });
+    eq(rr.json.restock.plans.length, 7, "delete plan saved");
+
+    // Tick logic: transition notifies once, sustained in-stock silent,
+    // sell-out then restock notifies again, unknown never alerts,
+    // coupon searched only on transition (order page fetched only then).
+    const mkCfg = () => normalizeRestock({ seeded: true, enabled: true, interval_min: 20,
+      last_check_at: 0, plans: [{ id: "t1", name: "绿云 BudgetKVMAZ-2", note: "凤凰城 · 2核4G",
+        price: 25, stock_url: "https://example.com/stock", order_url: "https://example.com/order",
+        enabled: true, status: "out" }] });
+    let pageState = "out", orderFetches = 0, stockFetches = 0;
+    const tickFetch = async (url) => {
+      if (String(url).includes("/order")) { orderFetches++; return new Response("<p>Coupon code: BACK2026</p>"); }
+      stockFetches++;
+      return new Response(pageState === "in" ? "<p>BudgetKVMAZ-2 Order Now $25/year</p>"
+        : pageState === "out" ? "<p>BudgetKVMAZ-2 Out of Stock</p>" : "<p>???</p>");
+    };
+    const sentMsgs = [];
+    const notifyFn = async (text) => { sentMsgs.push(text); return { ok: ["Server酱"], failed: [] }; };
+    const cfgT = mkCfg();
+    let tr = await runRestockTick(cfgT, T0, { fetchFn: tickFetch, notifyFn });
+    eq(tr.notified.length, 0, "tick sold-out: no notify");
+    eq(orderFetches, 0, "normal round does not search coupon (no order fetch)");
+    pageState = "in";
+    tr = await runRestockTick(cfgT, T0 + 20 * 60, { fetchFn: tickFetch, notifyFn });
+    eq(tr.notified.length, 1, "restock transition notifies");
+    eq(sentMsgs.length, 1, "exactly one notification");
+    ok(sentMsgs[0].includes("BACK2026"), "notification carries fresh coupon");
+    ok(sentMsgs[0].includes("https://example.com/order"), "notification carries order link");
+    eq(cfgT.plans[0].coupon, "BACK2026", "panel coupon updated at restock");
+    eq(orderFetches, 1, "coupon searched at restock moment");
+    tr = await runRestockTick(cfgT, T0 + 40 * 60, { fetchFn: tickFetch, notifyFn });
+    eq(sentMsgs.length, 1, "sustained in-stock: no repeat");
+    eq(orderFetches, 1, "sustained in-stock: coupon not re-searched");
+    pageState = "out";
+    await runRestockTick(cfgT, T0 + 60 * 60, { fetchFn: tickFetch, notifyFn });
+    eq(cfgT.plans[0].status, "out", "sell-out tracked");
+    pageState = "unknown";
+    tr = await runRestockTick(cfgT, T0 + 80 * 60, { fetchFn: tickFetch, notifyFn });
+    eq(sentMsgs.length, 1, "unknown page: no false alert");
+    eq(cfgT.plans[0].status, "out", "unknown keeps prior status");
+    eq(cfgT.plans[0].last_result, "unknown", "unknown shown as 无法识别");
+    pageState = "in";
+    tr = await runRestockTick(cfgT, T0 + 100 * 60, { fetchFn: tickFetch, notifyFn });
+    eq(sentMsgs.length, 2, "second restock notifies again");
+    // Not due yet + master off + plan off.
+    const beforeFetches = stockFetches;
+    tr = await runRestockTick(cfgT, T0 + 105 * 60, { fetchFn: tickFetch, notifyFn });
+    eq(tr.ran, false, "not due: round skipped");
+    eq(stockFetches, beforeFetches, "not due: zero fetches");
+    cfgT.enabled = false;
+    tr = await runRestockTick(cfgT, T0 + 200 * 60, { fetchFn: tickFetch, notifyFn });
+    eq(tr.ran, false, "master off: no check");
+    cfgT.enabled = true; cfgT.plans[0].enabled = false;
+    tr = await runRestockTick(cfgT, T0 + 220 * 60, { fetchFn: tickFetch, notifyFn });
+    eq(tr.checked, 0, "plan switch off: that plan not checked");
+
+    // 方糖 quota routing shared with alerts: full -> Telegram.
+    const routeSettings = { site_title: "T", serverchan_daily: "",
+      alerts: JSON.stringify({ enabled: true, serverchan_sendkey: "SCTx",
+        telegram: { bot_token: "tok", chat_id: "42" }, webhook_url: "" }) };
+    const chanCalls = [];
+    const chanFetch = async (url) => { chanCalls.push(String(url)); return new Response("ok"); };
+    let nr = await notify(routeSettings, "🔔 补货提醒：x 有货了", chanFetch, { nowSec: T0 });
+    eq(nr.ok.join(","), "Server酱", "restock notify: 方糖 first");
+    // exhaust the 5/day free quota
+    routeSettings.serverchan_daily = JSON.stringify({
+      date: new Date((T0 + 8 * 3600) * 1000).toISOString().slice(0, 10), count: 5 });
+    chanCalls.length = 0;
+    nr = await notify(routeSettings, "🔔 补货提醒：x 有货了", chanFetch, { nowSec: T0 });
+    eq(nr.ok.join(","), "Telegram", "方糖 quota full: Telegram");
+    ok(chanCalls[0].includes("api.telegram.org"), "telegram endpoint used after quota");
+
+    // Cron integration: due round runs inside runCron, persists status.
+    const envCron = makeEnv();
+    const { auth: authCron } = await setupAdmin(envCron, "CronPass1!");
+    await req(envCron, "/api/restock", { headers: authCron }); // seed view
+    const cronFetch = async (url) => String(url).includes("pickmyvps")
+      ? new Response("<p>BudgetKVMAZ-2 有货 Order Now</p>")
+      : new Response("<p>Out of Stock 0 Available 售罄</p>");
+    const cronRes = await runCron(envCron, T0, cronFetch);
+    eq(cronRes.restock.ran, true, "cron runs due restock round");
+    eq(cronRes.restock.checked, 7, "cron checks 7 enabled default plans");
+    rr = await req(envCron, "/api/restock", { headers: authCron });
+    eq(rr.json.restock.plans.find((p) => p.id === "seed-gc-az").status, "in",
+      "cron restock status persisted");
+    eq(rr.json.restock.last_check_at, T0, "cron last check persisted");
+
+    // Backup export/import carries restock.
+    const expR = await req(envR, "/api/settings/export", { headers: authR });
+    eq(expR.json.settings.restock.plans.length, 7, "export carries restock plans");
+    const envImp = makeEnv();
+    await setupAdmin(envImp, "ImpPass1!");
+    const imp = await importData(envImp.DB, expR.json, T0);
+    ok(!imp.error, "import with restock ok", JSON.stringify(imp));
+    const rows = (await envImp.DB.prepare("SELECT v FROM settings WHERE k='restock'").all()).results;
+    eq(JSON.parse(rows[0].v).plans.length, 7, "import restores restock plans");
+  }
+
 console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 }

@@ -30,6 +30,8 @@ import { normalizeDomainReminders, domainReminderView, runDomainReminders, nextC
 export { normalizeDomainReminders, domainReminderView, runDomainReminders } from "./domain-reminders.js";
 import { geoView, geoNeedsLookup, lookupIpGeo, cleanIp, cleanGeoText } from "./ip-geo.js";
 export { geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh } from "./ip-geo.js";
+import { normalizeRestock, normalizeRestockPlan, restockView, runRestockTick, fetchStockPage, parsePlanInfo, validatePublicUrl, RESTOCK_MAX_PLANS, RESTOCK_MIN_INTERVAL, RESTOCK_MAX_INTERVAL } from "./restock.js";
+export { normalizeRestock, runRestockTick, parseStock, parseCoupon, parsePlanInfo, validatePublicUrl, DEFAULT_RESTOCK_PLANS } from "./restock.js";
 import { ICON_512_B64, ICON_192_B64, APPLE_TOUCH_ICON_B64, FAVICON_B64 } from "./icons.js";
 export { VERSION };
 
@@ -1443,6 +1445,7 @@ async function exportData(db, settings, opts, nowSec) {
       monitor_resume_fresh_at: monitorState(settings).fresh_at,
       serverchan_daily: settings.serverchan_daily || "",
       domain_reminders: domainRemindersOf(settings),
+      restock: restockOf(settings),
     },
     servers, monthly, bindings,
   };
@@ -1566,6 +1569,11 @@ export async function importData(db, data, nowSec) {
       if (!settingsIn.domain_reminders || typeof settingsIn.domain_reminders !== "object" || Array.isArray(settingsIn.domain_reminders))
         return bad("导入字段 domain_reminders 格式不对");
       setS("domain_reminders", JSON.stringify(normalizeDomainReminders(settingsIn.domain_reminders)));
+    }
+    if (settingsIn.restock !== undefined) {
+      if (!settingsIn.restock || typeof settingsIn.restock !== "object" || Array.isArray(settingsIn.restock))
+        return bad("导入字段 restock 格式不对");
+      setS("restock", JSON.stringify(normalizeRestock(settingsIn.restock)));
     }
     const pwd = settingsIn.dashboard_password || "";
     if (hasUsableLogin) {
@@ -1727,6 +1735,35 @@ async function runDomainReminderTick(db, settings, nowSec, fetchFn) {
   return sent;
 }
 
+export function restockOf(settings) {
+  return normalizeRestock(settings.restock || "{}");
+}
+// Restock checks have their own master switch and run with zero
+// servers, but respect the monitor master pause (paused = no outbound
+// calls at all, quota handed to other projects); last_check_at is not
+// advanced while paused, so the first cron after resume checks at once.
+// The 2-minute cron only does a due-check; a due round fetches each
+// enabled plan once.
+async function runRestockCronTick(db, settings, nowSec, fetchFn) {
+  const cfg = restockOf(settings);
+  if (!cfg.enabled || monitorState(settings).paused)
+    return { ran: false, checked: 0, notified: [] };
+  const before = JSON.stringify(cfg);
+  const res = await runRestockTick(cfg, nowSec, {
+    fetchFn,
+    notifyFn: async (text) => {
+      const r = await notify(settings, text, fetchFn, { db, nowSec });
+      if (r.ok.length) await addEvent(db, "", "restock", text.split("\n")[0], nowSec);
+      return r;
+    },
+  });
+  if (JSON.stringify(cfg) !== before) {
+    settings.restock = JSON.stringify(cfg);
+    await setSetting(db, "restock", settings.restock);
+  }
+  return res;
+}
+
 // ---------- cron: alerts + prune ----------
 export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetchFn = fetch) {
   const db = env.DB;
@@ -1734,11 +1771,12 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
   // Domain expiry reminders are independent of server monitoring: they
   // run with zero servers and while the monitor master switch is paused.
   const domainSent = await runDomainReminderTick(db, settings, nowSec, fetchFn);
+  const restockRes = await runRestockCronTick(db, settings, nowSec, fetchFn);
   if (monitorState(settings).paused) {
     // Master switch off: no offline/traffic/disk/expiry alerts, no usage
     // calibration and no pruning writes. Data is retained as-is; the
     // 2-minute cron invocation itself is the only remaining cost.
-    return { sent: [], usage: null, paused: true, domain_sent: domainSent };
+    return { sent: [], usage: null, paused: true, domain_sent: domainSent, restock: restockRes };
   }
   const alerts = alertsOf(settings);
   const sent = [];
@@ -1862,7 +1900,7 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
   await db.prepare("DELETE FROM pair_hits WHERE ip IN (SELECT ip FROM pair_hits LIMIT -1 OFFSET 1000)").run();
   await db.prepare("DELETE FROM login_fails WHERE locked_until < ? AND alerted_ts < ?").bind(nowSec - 86400, nowSec - 86400).run();
   await prunePairing(db, nowSec);
-  return { sent, usage: usageCheck, domain_sent: domainSent };
+  return { sent, usage: usageCheck, domain_sent: domainSent, restock: restockRes };
 }
 
 // ---------- router ----------
@@ -2352,6 +2390,88 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     settings.domain_reminders = JSON.stringify(cfg);
     await setSetting(db, "domain_reminders", settings.domain_reminders);
     return json({ ok: true, domain_reminders: domainReminderView(cfg, nowSec) });
+  }
+
+  if (path === "/api/restock" && method === "GET") {
+    return json({ ok: true, restock: restockView(restockOf(settings), nowSec) });
+  }
+  if (path === "/api/restock/fetch-info" && method === "POST") {
+    // Add-time auto-fetch: coupon-search moment #1. Fills name/note/
+    // price/status/coupon from the pasted stock page; every field stays
+    // editable in the form and manual edits win on save.
+    const { data, error } = await readJson(req);
+    if (error) return json({ error: "请求格式不对" }, error);
+    const v = validatePublicUrl(data.url || "");
+    if (!v.ok) return json({ error: v.error }, 400);
+    const page = await fetchStockPage(fetchFn, v.url);
+    if (!page.ok) return json({ ok: false, error: page.error + "，可以手动填写下面几项再保存",
+      info: { name: "", note: "", price: null, status: "unknown", coupon: "", coupon_note: "",
+        order_url: v.url, missing: ["套餐名", "机房/配置说明", "价格", "当前库存"] } });
+    const info = parsePlanInfo(page.text, page.final_url || v.url);
+    return json({ ok: true, info });
+  }
+  if (path === "/api/restock" && method === "POST") {
+    const { data, error } = await readJson(req);
+    if (error) return json({ error: "请求格式不对" }, error);
+    const cfg = restockOf(settings);
+    const action = String(data.action || "");
+    const findPlan = () => cfg.plans.find((x) => x.id === String(data.id || ""));
+    if (action === "toggle_master") {
+      if (typeof data.enabled !== "boolean") return json({ error: "enabled 必须是 true 或 false" }, 400);
+      cfg.enabled = data.enabled; // per-plan switches untouched
+    } else if (action === "set_interval") {
+      const mins = Math.trunc(num(data.interval_min));
+      if (!(mins >= RESTOCK_MIN_INTERVAL && mins <= RESTOCK_MAX_INTERVAL))
+        return json({ error: `检查间隔填 ${RESTOCK_MIN_INTERVAL}-${RESTOCK_MAX_INTERVAL} 分钟` }, 400);
+      cfg.interval_min = mins;
+    } else if (action === "toggle_plan") {
+      const plan = findPlan();
+      if (!plan) return json({ error: "套餐不存在" }, 404);
+      if (typeof data.enabled !== "boolean") return json({ error: "enabled 必须是 true 或 false" }, 400);
+      plan.enabled = data.enabled; // only this plan; others untouched
+    } else if (action === "delete_plan") {
+      const plan = findPlan();
+      if (!plan) return json({ error: "套餐不存在" }, 404);
+      cfg.plans = cfg.plans.filter((x) => x.id !== plan.id);
+    } else if (action === "add_plan" || action === "update_plan") {
+      const stockV = validatePublicUrl(data.stock_url || "");
+      if (!stockV.ok) return json({ error: "库存页地址：" + stockV.error }, 400);
+      let orderUrl = String(data.order_url || "").trim();
+      if (orderUrl) {
+        const ov = validatePublicUrl(orderUrl);
+        if (!ov.ok) return json({ error: "下单链接：" + ov.error }, 400);
+        orderUrl = ov.url;
+      }
+      if (!String(data.name || "").trim()) return json({ error: "套餐名不能为空" }, 400);
+      if (action === "add_plan") {
+        if (cfg.plans.length >= RESTOCK_MAX_PLANS)
+          return json({ error: `最多盯 ${RESTOCK_MAX_PLANS} 档，先删掉不盯的` }, 400);
+        const plan = normalizeRestockPlan({
+          id: "r" + randToken(6), name: data.name, note: data.note, price: data.price,
+          stock_url: stockV.url, order_url: orderUrl, enabled: true,
+          status: ["in", "out"].includes(data.status) ? data.status : "unknown",
+          last_result: ["in", "out"].includes(data.status) ? data.status : "",
+          last_checked_at: nowSec, coupon: data.coupon, coupon_note: data.coupon_note,
+          coupon_at: data.coupon ? nowSec : 0,
+        });
+        if (!plan) return json({ error: "套餐信息不完整" }, 400);
+        cfg.plans.push(plan);
+      } else {
+        const plan = findPlan();
+        if (!plan) return json({ error: "套餐不存在" }, 404);
+        const merged = normalizeRestockPlan({ ...plan, name: data.name, note: data.note,
+          price: data.price, stock_url: stockV.url, order_url: orderUrl,
+          coupon: data.coupon !== undefined ? data.coupon : plan.coupon,
+          coupon_note: data.coupon_note !== undefined ? data.coupon_note : plan.coupon_note });
+        if (!merged) return json({ error: "套餐信息不完整" }, 400);
+        Object.assign(plan, merged);
+      }
+    } else {
+      return json({ error: "未知操作" }, 400);
+    }
+    settings.restock = JSON.stringify(cfg);
+    await setSetting(db, "restock", settings.restock);
+    return json({ ok: true, restock: restockView(cfg, nowSec) });
   }
   if (path === "/api/settings/alerts/test" && method === "POST") {
     const res = await notify(settings, "✅ vps-panel-cf 测试推送：告警通道配置成功", fetchFn, { db, nowSec, allChannels: true });

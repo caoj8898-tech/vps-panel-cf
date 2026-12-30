@@ -1,0 +1,423 @@
+// Restock reminder （补货提醒）: watch VPS plan stock pages, notify only on
+// sold-out -> in-stock. Coupon codes are searched at exactly two moments:
+// when a plan address is first added (auto-fetch) and when it restocks.
+// Normal rounds only check stock and never parse coupons.
+//
+// Quota budget: the 2-minute cron only does a due-check against the stored
+// config (one settings row already loaded); a due round fetches each
+// enabled plan once. Default 20 min x 7 plans = 72 rounds/day x 7 =
+// 504 outbound fetches/day, zero extra Worker requests (cron already
+// runs), ~72 small D1 writes/day. Hard caps below bound the worst case:
+// 20 plans x every 5 min = 5,760 fetches/day, still far under the shared
+// 100k/day account quota, and each fetch is time/size capped.
+
+export const RESTOCK_MAX_PLANS = 20;
+export const RESTOCK_MIN_INTERVAL = 5;
+export const RESTOCK_MAX_INTERVAL = 120;
+export const RESTOCK_DEFAULT_INTERVAL = 20;
+export const RESTOCK_FETCH_TIMEOUT_MS = 8000;
+export const RESTOCK_MAX_BYTES = 512 * 1024;
+export const RESTOCK_MAX_REDIRECTS = 3;
+
+// Default watched plans, seeded once on first use (deleted ones never
+// revive, same rule as domain reminders). Stock/order URLs are the exact
+// pages recorded in the restock-watch state file (PickMyVPS backup stock
+// pages for GreenCloud, official store/cart pages for the rest).
+// SoftShellWeb Los Angeles LXC Two is a to-verify candidate that must NOT
+// be auto-added; Dedirock/CloudCone are excluded providers.
+export const DEFAULT_RESTOCK_PLANS = [
+  { id: "seed-gc-la", name: "绿云 BudgetKVMLA-2", note: "洛杉矶 · 2核4G · 35G SSD · 4TB/月", price: 25,
+    stock_url: "https://stock.pickmyvps.com/store/greencloud/budgetkvmla-2-dyt43ywoot",
+    order_url: "https://greencloudvps.com/billing/cart.php?a=add&pid=1587" },
+  { id: "seed-gc-sjc", name: "绿云 BudgetKVMSJC-2", note: "圣何塞 · 2核4G · 35G SSD · 4TB/月", price: 25,
+    stock_url: "https://stock.pickmyvps.com/store/greencloud/budgetkvmsjc-2-p24b8l6n4u",
+    order_url: "https://greencloudvps.com/billing/cart.php?a=add&pid=837" },
+  { id: "seed-gc-az", name: "绿云 BudgetKVMAZ-2", note: "凤凰城 · 2核4G · 35G SSD · 4TB/月", price: 25,
+    stock_url: "https://stock.pickmyvps.com/store/greencloud/budgetkvmaz-2-wo17t2h5c7",
+    order_url: "https://greencloudvps.com/billing/store/budget-kvm-sale" },
+  { id: "seed-ssw-west", name: "SoftShellWeb USA-West-S2", note: "圣何塞 · 2核2G · 40G SSD · 3TB/月", price: 21.95,
+    stock_url: "https://softshellweb.com/client/store/summer-mega-sale-2025",
+    order_url: "https://softshellweb.com/client/store/summer-mega-sale-2025" },
+  { id: "seed-ssw-china", name: "SoftShellWeb USA-China-S2", note: "圣何塞中国优化 · 2核2G · 40G SSD · 2TB/月", price: 23.95,
+    stock_url: "https://softshellweb.com/client/store/summer-mega-sale-2025",
+    order_url: "https://softshellweb.com/client/store/summer-mega-sale-2025" },
+  { id: "seed-rn-bf", name: "RackNerd 黑五 1GB", note: "多机房 · 1核1G · 20G SSD · 3TB/月", price: 15.98,
+    stock_url: "https://my.racknerd.com/cart.php?a=add&pid=968",
+    order_url: "https://my.racknerd.com/cart.php?a=add&pid=968" },
+  { id: "seed-tna", name: "TNAHosting SSD KVM 1GB", note: "芝加哥 · 2核1G · 30G SSD · 15TB/月", price: 16,
+    stock_url: "https://tnahosting.net/billing/index.php/store/kvm-ssd/ssd-kvm-1gb",
+    order_url: "https://tnahosting.net/billing/index.php/store/kvm-ssd/ssd-kvm-1gb" },
+];
+
+function cleanText(v, max) { return String(v ?? "").trim().slice(0, max); }
+function cleanPrice(v) {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 && n <= 100000 ? Math.round(n * 100) / 100 : null;
+}
+
+export function normalizeRestockPlan(p) {
+  if (!p || typeof p !== "object") return null;
+  const id = cleanText(p.id, 64);
+  const name = cleanText(p.name, 120);
+  const stockUrl = cleanText(p.stock_url, 600);
+  if (!id || !name || !stockUrl) return null;
+  return {
+    id, name,
+    note: cleanText(p.note, 200),
+    price: cleanPrice(p.price),
+    stock_url: stockUrl,
+    order_url: cleanText(p.order_url, 600),
+    enabled: p.enabled !== false,
+    status: ["in", "out", "unknown"].includes(p.status) ? p.status : "unknown",
+    last_result: ["in", "out", "unknown", ""].includes(p.last_result) ? p.last_result : "",
+    last_checked_at: Math.max(0, Math.trunc(Number(p.last_checked_at) || 0)),
+    coupon: cleanText(p.coupon, 64),
+    coupon_note: cleanText(p.coupon_note, 200),
+    coupon_at: Math.max(0, Math.trunc(Number(p.coupon_at) || 0)),
+  };
+}
+
+export function normalizeRestock(raw) {
+  let v = raw;
+  if (typeof v === "string") { try { v = JSON.parse(v || "{}"); } catch { v = {}; } }
+  if (!v || typeof v !== "object" || Array.isArray(v)) v = {};
+  const seen = new Set();
+  let plans = (Array.isArray(v.plans) ? v.plans : [])
+    .map(normalizeRestockPlan)
+    .filter((p) => p && !seen.has(p.id) && seen.add(p.id))
+    .slice(0, RESTOCK_MAX_PLANS);
+  const seeded = v.seeded === true || plans.length > 0;
+  if (!seeded && plans.length === 0) {
+    // First use: the seven watched plans arrive prefilled, switches on,
+    // last confirmed state sold out, so the first in-stock sighting is a
+    // restock transition and notifies.
+    plans = DEFAULT_RESTOCK_PLANS.map((p) => normalizeRestockPlan({
+      ...p, enabled: true, status: "out", last_result: "", last_checked_at: 0,
+      coupon: "", coupon_note: "", coupon_at: 0,
+    }));
+  }
+  const interval = Math.trunc(Number(v.interval_min));
+  return {
+    enabled: v.enabled !== false,
+    interval_min: Number.isFinite(interval)
+      ? Math.min(RESTOCK_MAX_INTERVAL, Math.max(RESTOCK_MIN_INTERVAL, interval))
+      : RESTOCK_DEFAULT_INTERVAL,
+    seeded: true,
+    last_check_at: Math.max(0, Math.trunc(Number(v.last_check_at) || 0)),
+    plans,
+  };
+}
+
+export function restockView(cfg, nowSec) {
+  const next = cfg.enabled && cfg.last_check_at
+    ? cfg.last_check_at + cfg.interval_min * 60
+    : (cfg.enabled ? nowSec : 0);
+  return { ...cfg, next_check_at: next, max_plans: RESTOCK_MAX_PLANS };
+}
+
+export function beijingStamp(nowSec) {
+  const d = new Date((nowSec + 8 * 3600) * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+}
+
+// ---------- SSRF guard ----------
+// Only public http/https URLs. IP literals in private/reserved ranges,
+// localhost and *.local are rejected; every redirect hop is re-validated.
+// (DNS rebinding to a private address cannot be fully prevented from a
+// Worker fetch; the literal/hostname checks plus redirect checks are the
+// enforceable layer, and responses are size/time capped.)
+export function validatePublicUrl(raw) {
+  let u;
+  try { u = new URL(String(raw || "").trim()); } catch { return { ok: false, error: "地址格式不对" }; }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return { ok: false, error: "只支持 http/https 地址" };
+  if (u.username || u.password) return { ok: false, error: "地址里不能带账号密码" };
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal") || !host.includes(".") && !host.includes(":"))
+    return { ok: false, error: "这个地址不像是公网地址" };
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    const priv = a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) ||
+      (a === 198 && (b === 18 || b === 19)) || (a === 192 && b === 0);
+    if (priv) return { ok: false, error: "内网地址不能抓" };
+  }
+  if (host.includes(":")) {
+    const h = host;
+    if (h === "::1" || h === "::" || h.startsWith("fe8") || h.startsWith("fe9") ||
+        h.startsWith("fea") || h.startsWith("feb") || h.startsWith("fc") || h.startsWith("fd") ||
+        h.startsWith("::ffff:127.") || h.startsWith("::ffff:10.") || h.startsWith("::ffff:192.168."))
+      return { ok: false, error: "内网地址不能抓" };
+  }
+  return { ok: true, url: u.toString() };
+}
+
+// Fetch one page with manual redirect validation, timeout and size cap.
+export async function fetchStockPage(fetchFn, rawUrl) {
+  let cur = validatePublicUrl(rawUrl);
+  if (!cur.ok) return { ok: false, error: cur.error, text: "", final_url: "" };
+  let url = cur.url;
+  for (let hop = 0; hop <= RESTOCK_MAX_REDIRECTS; hop++) {
+    let r;
+    try {
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), RESTOCK_FETCH_TIMEOUT_MS) : null;
+      try {
+        r = await fetchFn(url, {
+          method: "GET", redirect: "manual",
+          headers: { "User-Agent": "Mozilla/5.0 (compatible; vps-panel-cf restock check)", Accept: "text/html,*/*" },
+          ...(ctrl ? { signal: ctrl.signal } : {}),
+        });
+      } finally { if (timer) clearTimeout(timer); }
+    } catch (e) {
+      return { ok: false, error: "抓取失败：" + String(e?.message || e).slice(0, 80), text: "", final_url: url };
+    }
+    const status = Number(r?.status) || 0;
+    if (status >= 300 && status < 400) {
+      const loc = r.headers?.get ? r.headers.get("location") : "";
+      if (!loc || hop === RESTOCK_MAX_REDIRECTS)
+        return { ok: false, error: "跳转太多或没有跳转地址", text: "", final_url: url };
+      let next;
+      try { next = new URL(loc, url).toString(); } catch { return { ok: false, error: "跳转地址不对", text: "", final_url: url }; }
+      const v = validatePublicUrl(next);
+      if (!v.ok) return { ok: false, error: "跳转到了内网地址，已拒绝", text: "", final_url: url };
+      url = v.url;
+      continue;
+    }
+    if (status < 200 || status >= 300)
+      return { ok: false, error: `页面返回 ${status || "未知状态"}`, text: "", final_url: url };
+    let text = "";
+    try {
+      if (r.body && typeof r.body.getReader === "function") {
+        const reader = r.body.getReader();
+        const dec = new TextDecoder();
+        let total = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > RESTOCK_MAX_BYTES) { try { await reader.cancel(); } catch { } break; }
+          text += dec.decode(value, { stream: true });
+        }
+        text += dec.decode();
+      } else {
+        text = String(await r.text()).slice(0, RESTOCK_MAX_BYTES);
+      }
+    } catch (e) {
+      return { ok: false, error: "读取页面失败：" + String(e?.message || e).slice(0, 80), text: "", final_url: url };
+    }
+    return { ok: true, status, text, final_url: url };
+  }
+  return { ok: false, error: "跳转太多", text: "", final_url: url };
+}
+
+export function htmlToText(html) {
+  return String(html || "")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#39;/gi, "'")
+    .replace(/\s+/g, " ").trim();
+}
+
+const OUT_MARKERS = ["out of stock", "sold out", "0 available", "售罄", "缺货", "已售完", "无货", "暂时无货"];
+const IN_MARKERS = ["add to cart", "order now", "in stock", "有货", "立即购买", "立即订购", "现在购买"];
+
+function markerVerdict(text) {
+  const t = text.toLowerCase();
+  const avail = t.match(/\b([1-9]\d*)\s*available\b/);
+  const hasOut = OUT_MARKERS.some((m) => t.includes(m));
+  const hasIn = !!avail || IN_MARKERS.some((m) => t.includes(m));
+  if (hasOut && !hasIn) return "out";
+  if (hasIn && !hasOut) return "in";
+  if (hasOut && hasIn) {
+    // Both on one page (plan lists): the marker nearest the plan name
+    // wins in parseStock's window; whole-page fallback stays unknown
+    // rather than guessing.
+    return "unknown";
+  }
+  return "unknown";
+}
+
+// Stock verdict for one plan. When the plan's distinctive token appears
+// on the page (store list pages carry many plans), judge by the text
+// window around it; otherwise judge the whole page.
+export function parseStock(html, planName = "") {
+  const text = htmlToText(html);
+  if (!text) return "unknown";
+  const tokens = String(planName || "").split(/[\s·]+/)
+    .filter((w) => /[A-Za-z]/.test(w) && /\d/.test(w) && w.length >= 4);
+  const lower = text.toLowerCase();
+  for (const tok of tokens) {
+    const i = lower.indexOf(tok.toLowerCase());
+    if (i < 0) continue;
+    const winStart = Math.max(0, i - 120);
+    const win = text.slice(winStart, i + 700);
+    // List pages carry both markers; the one nearest the plan name is
+    // this plan's verdict (e.g. "USA-West-S2 0 Available" followed by
+    // the next plan's "Order Now").
+    const wl = win.toLowerCase(), at = i - winStart;
+    // Markers after the plan name describe this plan; the previous
+    // plan's "Order Now" sitting just before the name must not leak in.
+    // Only when nothing follows do we look backwards.
+    const dists = (markers) => {
+      const after = [], before = [];
+      for (const m of markers) {
+        let j = wl.indexOf(m);
+        while (j >= 0) { (j >= at ? after : before).push(Math.abs(j - at)); j = wl.indexOf(m, j + 1); }
+      }
+      return { after, before };
+    };
+    const inD = dists(IN_MARKERS), outD = dists(OUT_MARKERS);
+    for (const m of wl.matchAll(/\b[1-9]\d*\s*available\b/g))
+      (m.index >= at ? inD.after : inD.before).push(Math.abs(m.index - at));
+    const pick = (d, useAfter) => {
+      const arr = useAfter ? d.after : d.before;
+      return arr.length ? Math.min(...arr) : Infinity;
+    };
+    const useAfter = inD.after.length > 0 || outD.after.length > 0;
+    const inDist = pick(inD, useAfter), outDist = pick(outD, useAfter);
+    const v = inDist === Infinity && outDist === Infinity ? "unknown"
+      : inDist < outDist ? "in" : "out";
+    if (v !== "unknown") return v;
+    // Window ambiguous: fall through to whole-page only if the page is
+    // about this single plan (token appears once and page is short-ish).
+    if (lower.indexOf(tok.toLowerCase(), i + 1) < 0 && text.length < 6000) break;
+    return "unknown";
+  }
+  return markerVerdict(text);
+}
+
+const COUPON_STOP = new Set(["CODE", "COUPON", "PROMO", "DISCOUNT", "CHECKOUT", "APPLY", "ENTER", "USING", "WITH", "YOUR", "THIS", "THAT", "FROM", "PAGE", "HTML", "HTTP", "HTTPS", "TRUE", "FALSE", "NULL", "NONE", "USD", "YEAR", "ANNUAL"]);
+export function parseCoupon(html) {
+  const text = htmlToText(html);
+  if (!text) return { code: "", note: "" };
+  const patterns = [
+    /(?:coupon|promo(?:tion)?\s*code|discount\s*code|优惠码|折扣码|优惠代码)\s*(?:code)?\s*[:：]?\s*["'「]?\s*([A-Za-z0-9][A-Za-z0-9_-]{3,31})/i,
+    /(?:use|using|enter|apply)\s+(?:the\s+)?code\s+["'「]?\s*([A-Za-z0-9][A-Za-z0-9_-]{3,31})/i,
+    /code\s*[:：]\s*["'「]?\s*([A-Z0-9][A-Z0-9_-]{3,31})/,
+  ];
+  for (const re of patterns) {
+    const m = text.match(re);
+    if (!m) continue;
+    const code = m[1].replace(/[-_]+$/, "");
+    if (COUPON_STOP.has(code.toUpperCase()) || !/[A-Za-z]/.test(code)) continue;
+    const at = text.indexOf(m[0]);
+    const note = text.slice(Math.max(0, at - 40), at + m[0].length + 60).trim().slice(0, 160);
+    return { code, note };
+  }
+  return { code: "", note: "" };
+}
+
+const LOCATIONS = [
+  ["洛杉矶", /los angeles|洛杉矶/i], ["圣何塞", /san jose|圣何塞/i],
+  ["凤凰城", /phoenix|凤凰城/i], ["芝加哥", /chicago|芝加哥/i],
+  ["西雅图", /seattle|西雅图/i], ["达拉斯", /dallas|达拉斯/i],
+  ["纽约", /new york|纽约/i], ["新加坡", /singapore|新加坡/i],
+  ["东京", /tokyo|东京/i], ["香港", /hong kong|香港/i],
+];
+
+// Best-effort auto-fill from a stock/plan page. Every field is editable
+// afterwards; missing fields are reported by name so the UI can say
+// exactly what was not fetched instead of silently leaving blanks.
+export function parsePlanInfo(html, pageUrl = "") {
+  const raw = String(html || "");
+  const text = htmlToText(raw);
+  const missing = [];
+  let name = "";
+  const titleM = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const h1M = raw.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+  const cand = htmlToText(h1M?.[1] || "") || htmlToText(titleM?.[1] || "");
+  if (cand) name = cand.split(/\s+[|–—-]\s+|\s*\|\s*/)[0].trim().slice(0, 120);
+  if (!name) missing.push("套餐名");
+
+  let price = null;
+  const annual = text.match(/\$\s*(\d+(?:\.\d{1,2})?)\s*(?:USD)?\s*(?:\/|per\s+)?\s*(?:year|yr|annually|annual|年)/i)
+    || text.match(/(?:year|annually|annual|年付)[^$]{0,30}\$\s*(\d+(?:\.\d{1,2})?)/i);
+  const anyPrice = text.match(/\$\s*(\d+(?:\.\d{1,2})?)/);
+  if (annual) price = cleanPrice(annual[1]);
+  else if (anyPrice) price = cleanPrice(anyPrice[1]);
+  if (price === null) missing.push("价格");
+
+  const bits = [];
+  for (const [zh, re] of LOCATIONS) if (re.test(text)) { bits.push(zh); break; }
+  const cpu = text.match(/(\d+)\s*(?:cores?|vCPU|核)/i);
+  const ram = text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)\s*(?:RAM|内存|Memory)?\b/i);
+  const disk = text.match(/(\d+)\s*GB\s*(?:SSD|NVMe|Disk|硬盘|存储)/i);
+  const bw = text.match(/(\d+(?:\.\d+)?)\s*(TB|GB)\s*(?:Bandwidth|Transfer|流量|\/\s*月|monthly)/i);
+  if (cpu && ram) bits.push(`${cpu[1]}核${ram[1]}G`);
+  else if (cpu) bits.push(`${cpu[1]}核`);
+  else if (ram) bits.push(`${ram[1]}G内存`);
+  if (disk) bits.push(`${disk[1]}G SSD`);
+  if (bw) bits.push(`${bw[1]}${bw[2].toUpperCase()}/月`);
+  const note = bits.join(" · ").slice(0, 200);
+  if (!note) missing.push("机房/配置说明");
+
+  const status = parseStock(raw, name);
+  if (status === "unknown") missing.push("当前库存");
+  const coupon = parseCoupon(raw);
+  return {
+    name, note, price, status,
+    coupon: coupon.code, coupon_note: coupon.note,
+    order_url: pageUrl || "",
+    missing,
+  };
+}
+
+export function restockMessage(plan, nowSec) {
+  const lines = [`🔔 补货提醒：${plan.name} 有货了`];
+  if (plan.note) lines.push(plan.note);
+  if (plan.price !== null && plan.price !== undefined) lines.push(`价格：$${plan.price}/年`);
+  if (plan.coupon) lines.push(`优惠码：${plan.coupon}${plan.coupon_note ? `（${plan.coupon_note}）` : ""}`);
+  const link = plan.order_url || plan.stock_url;
+  if (link) lines.push(`下单：${link}`);
+  lines.push(`检查时间：${beijingStamp(nowSec)}（北京时间）`);
+  return lines.join("\n");
+}
+
+// One due round. Mutates cfg in place; returns {ran, checked, notified}.
+// notifyFn(text, plan) -> {ok:[], failed:[]} like worker.notify.
+// Coupon search happens ONLY on a sold-out -> in-stock transition here
+// (the other moment is add-time auto-fetch in the API layer).
+export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn }) {
+  if (!cfg.enabled) return { ran: false, checked: 0, notified: [] };
+  if (cfg.last_check_at && nowSec - cfg.last_check_at < cfg.interval_min * 60)
+    return { ran: false, checked: 0, notified: [] };
+  cfg.last_check_at = nowSec;
+  const notified = [];
+  let checked = 0;
+  for (const plan of cfg.plans.slice(0, RESTOCK_MAX_PLANS)) {
+    if (!plan.enabled) continue;
+    checked++;
+    const page = await fetchStockPage(fetchFn, plan.stock_url);
+    plan.last_checked_at = nowSec;
+    if (!page.ok) { plan.last_result = "unknown"; continue; }
+    const verdict = parseStock(page.text, plan.name);
+    plan.last_result = verdict;
+    if (verdict === "unknown") continue; // keep prior status, never false-alert
+    if (verdict === "out") { plan.status = "out"; continue; }
+    // verdict === "in"
+    if (plan.status === "in") continue; // sustained stock: no repeat
+    // Restock transition: this is coupon-search moment #2.
+    let coupon = parseCoupon(page.text);
+    if (!coupon.code && plan.order_url && plan.order_url !== plan.stock_url) {
+      const orderPage = await fetchStockPage(fetchFn, plan.order_url);
+      if (orderPage.ok) coupon = parseCoupon(orderPage.text);
+    }
+    plan.coupon = coupon.code;
+    plan.coupon_note = coupon.note;
+    plan.coupon_at = nowSec;
+    const res = await notifyFn(restockMessage(plan, nowSec), plan);
+    const delivered = !res || (res.ok && res.ok.length > 0) || !(res.failed && res.failed.length);
+    if (delivered) {
+      plan.status = "in";
+      notified.push(plan.id);
+    }
+    // Not delivered: status stays not-in so the next round retries the
+    // same restock instead of swallowing it.
+  }
+  return { ran: true, checked, notified };
+}
