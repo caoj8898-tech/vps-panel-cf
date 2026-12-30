@@ -181,8 +181,18 @@ export function geoView(srv) {
   // Slough, a different place); unknown custom Chinese pairs with the
   // manual/auto English. Hand-typed English pairs with its Chinese
   // counterpart. Only one known -> only that one shows.
-  const regionZh = manualZh || (manualEn ? cityZh(manualEn, "") : autoZh);
-  const regionEn = (manualZh && cityEn(manualZh)) || manualEn || autoEn;
+  // Real-device root cause (2026-12-31): Alex's London card had the
+  // city only in the server NAME （伦敦） and/or typed into the English
+  // field, with region_zh_manual empty -- pairing never fired and the
+  // pill showed a single line. Normalize swapped fields, and when no
+  // manual region is set, a known city in the hand-typed name is the
+  // city he filled in: pair it bilingual, overriding auto Slough.
+  let zhIn = manualZh, enIn = manualEn;
+  if (/[\u3400-\u9fff]/.test(enIn) && cityEn(enIn)) { if (!zhIn) zhIn = enIn; enIn = cityEn(enIn); }
+  if (zhIn && !/[\u3400-\u9fff]/.test(zhIn) && cityZh(zhIn, "")) { if (!enIn || /[\u3400-\u9fff]/.test(enIn)) enIn = zhIn; zhIn = cityZh(zhIn, ""); }
+  const nameCityZh = (!zhIn && !enIn) ? (() => { const n = cleanGeoText(srv?.name, 48); let best = ""; for (const z of Object.keys(CITY_EN)) if (z.length >= 2 && n.includes(z) && z.length > best.length) best = z; return best; })() : "";
+  const regionZh = zhIn || nameCityZh || (enIn ? cityZh(enIn, "") : autoZh);
+  const regionEn = (zhIn && cityEn(zhIn)) || (nameCityZh && CITY_EN[nameCityZh]) || enIn || autoEn;
   return {
     provider: cleanGeoText(srv?.provider_manual, 32) || normalizeProvider(g.provider, ""),
     region_zh: regionZh,

@@ -1581,6 +1581,14 @@ async function main() {
     const gvAuto = geoView({ ip_geo: { provider: "Oracle", city_zh: "Slough", city_en: "Slough" } });
     eq(gvAuto.region_zh, "斯劳", "cached english city_zh re-derived to chinese");
     eq(gvAuto.region_en, "Slough", "auto english shows when chinese not hand-typed");
+    // Alex real device 2026-12-31: city only in name / wrong field
+    eq(geoView({ name: "伦敦", ip_geo: { city_en: "Slough" } }).region_zh, "伦敦", "name city london zh");
+    eq(geoView({ name: "伦敦", ip_geo: { city_en: "Slough" } }).region_en, "London", "name city pairs London over auto Slough");
+    eq(geoView({ name: "圣何塞01", ip_geo: { city_en: "Slough" } }).region_en, "San Jose", "name city with suffix pairs");
+    eq(geoView({ region_en_manual: "伦敦" }).region_zh, "伦敦", "chinese in english field zh");
+    eq(geoView({ region_en_manual: "伦敦" }).region_en, "London", "chinese in english field pairs London");
+    eq(geoView({ region_zh_manual: "London" }).region_zh, "伦敦", "english in chinese field zh");
+    eq(geoView({ region_zh_manual: "London" }).region_en, "London", "english in chinese field en");
     // integration: existing archive with known IP auto-syncs on /api/state,
     // second view uses cache (no extra lookup), manual override persists
     const envG = makeEnv(); const { auth: authG } = await setupAdmin(envG);

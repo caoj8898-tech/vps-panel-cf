@@ -1405,6 +1405,18 @@ function normalizeServerInput(body, existing = {}) {
   // 伦敦 -> London, in storage or on the card. An English that already
   // matches the Chinese city is kept as typed.
   if (body.region_zh_manual !== undefined || body.region_en_manual !== undefined) {
+    // Chinese city typed into the English field （伦敦 in region_en):
+    // move it to the Chinese field and pair English, so storage is
+    // correct too, not only the display.
+    if (/[\u3400-\u9fff]/.test(srv.region_en_manual || "") && cityEn(srv.region_en_manual)) {
+      if (!srv.region_zh_manual) srv.region_zh_manual = srv.region_en_manual;
+      srv.region_en_manual = cityEn(srv.region_zh_manual);
+    }
+    if (srv.region_zh_manual && !/[\u3400-\u9fff]/.test(srv.region_zh_manual) && cityZh(srv.region_zh_manual, "")) {
+      const enTyped = srv.region_zh_manual;
+      srv.region_zh_manual = cityZh(enTyped, "");
+      if (!srv.region_en_manual || /[\u3400-\u9fff]/.test(srv.region_en_manual)) srv.region_en_manual = enTyped;
+    }
     const paired = cityEn(srv.region_zh_manual);
     if (paired && cityZh(srv.region_en_manual, "") !== cleanGeoText(srv.region_zh_manual, 32).replace(/(市|地区|区)$/, "")) {
       srv.region_en_manual = paired;
