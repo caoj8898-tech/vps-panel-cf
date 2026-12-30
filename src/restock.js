@@ -537,6 +537,10 @@ export function parsePlanInfo(html, pageUrl = "") {
   else if (ram) bits.push(`${ram[1]}G内存`);
   if (disk) bits.push(`${disk[1]}G SSD`);
   if (bw) bits.push(`${bw[1]}${bw[2].toUpperCase()}/月`);
+  // Port speed belongs in the config string too (Alex 2026-12-30):
+  // "1 Gbps 网络端口" -> 1Gbps端口， beside the monthly bandwidth.
+  const port = text.match(/(\d+(?:\.\d+)?)\s*(Gbps|Mbps)\b/i);
+  if (port) bits.push(`${port[1]}${port[2].replace(/gbps/i, "Gbps").replace(/mbps/i, "Mbps")}端口`);
   const note = bits.join(" · ").slice(0, 200);
   if (!note) missing.push("机房/配置说明");
 
