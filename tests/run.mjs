@@ -2160,6 +2160,30 @@ async function main() {
       "https://app.cloudcone.com/vps/522/create");
     ok(ccIp.note.includes("2个IPv4") && ccIp.note.includes("有IPv6"),
       "cloudcone fetch note carries 2x IPv4 + IPv6 support");
+    // Real-device regression (.31, Alex screenshots): CloudCone
+    // bandwidth written "4 TB/月，1 Gb/s" (Gb/s, not Gbps) and IPv4
+    // as label/value/unit split lines "IPV4 ADDRESS / 1 / IPs" —
+    // neither was recognized. Same parser: paste + fetch paths.
+    const ccShot = "VPS Resources\nBDAY26-VPS-1\nCPU\n1\nCORES\nRAM\n1024\nMB\n"
+      + "DISK\n25\nGBs\nIPV4 ADDRESS\n1\nIPs\n带宽\n4 TB/月，1 Gb/s\n"
+      + "加利福尼亚州洛杉矶 - DC4，每年 18.28 美元\n总计 每年18.28美元\n登录部署";
+    const ccShotPaste = parsePastedText(ccShot, "https://app.cloudcone.com/vps/522/create");
+    ok(ccShotPaste.note.includes("1Gbps端口"),
+      `cloudcone Gb/s bandwidth recognized (${ccShotPaste.note})`);
+    ok(ccShotPaste.note.includes("1个IPv4"),
+      `cloudcone split-line IPv4 recognized (${ccShotPaste.note})`);
+    eq(ccShotPaste.missing_config.length, 0,
+      "cloudcone screenshot config complete, no missing bandwidth");
+    const ccShotFetch = parsePlanInfo(
+      "<title>Create VPS &mdash; CLOUDCONE</title><p>洛杉矶 CORES 1 RAM 1 GB DISK 25 GBs "
+      + "IPV4 ADDRESS 1 IPs 带宽 4 TB/月，1 Gb/s 总计 每年18.28美元</p><button>登录部署</button>",
+      "https://app.cloudcone.com/vps/522/create");
+    ok(ccShotFetch.note.includes("1Gbps端口") && ccShotFetch.note.includes("1个IPv4"),
+      `cloudcone fetch Gb/s + split IPv4 (${ccShotFetch.note})`);
+    eq(parseIpInfo("IPV4 ADDRESS\n1\nIPs").join(","), "1个IPv4",
+      "split-line ipv4 label/value/unit");
+    eq(configMissingFromNote("洛杉矶 · 1核1G · 25G SSD · 4TB/月 · 1 Gb/s").length, 0,
+      "hand-written Gb/s counts as bandwidth");
     eq(parseIpInfo("NAT IPv4, No IPv6").join(","), "NAT IPv4,无IPv6", "nat + no ipv6 explicit");
     eq(parseIpInfo("IPv6 only /64 子网").join(","), "无IPv4,IPv6 /64子网", "ipv6 only explicit");
     eq(parseIpInfo("不支持 IPv6，1 个 IPv4 地址").join(","), "1个IPv4,无IPv6", "zh no ipv6");

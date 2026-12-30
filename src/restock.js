@@ -568,6 +568,9 @@ export function parseIpInfo(text) {
   let v4 = null;
   const v4m = t.match(/(?<![A-Za-z0-9\/])(\d+)\s*(?:x|×)?\s*(?:个)?\s*(?:dedicated\s+)?ipv4\b/i)
     || t.match(/\b(one|two|three|four|five)\s+(?:dedicated\s+)?ipv4\b/i)
+    // CloudCone create page (Alex screenshot 2026-12-30): label,
+    // value and unit split across lines — "IPV4 ADDRESS / 1 / IPs".
+    || t.match(/ipv4\s*(?:address|addresses|地址)\s*[:：]?\s*(\d+)\s*(?:ips?|个)?\b/i)
     || t.match(/ipv4\s*(?:地址|addresses?|ips?)?\s*[:：x×]\s*(\d+)\s*(?:个)?/i)
     || t.match(/ipv4\s*(?:地址)?\s*(\d+)\s*个/i);
   if (v4m) v4 = IP_WORD_NUM[String(v4m[1]).toLowerCase()] ?? parseInt(v4m[1], 10);
@@ -605,7 +608,7 @@ export function configMissingFromNote(note) {
     && !/(?:内存|RAM|Memory)\s*[:：]?\s*\d/i.test(t)) miss.push("内存");
   if (!/\d+\s*G(?:B)?[^·]{0,10}(?:SSD|NVMe|固态硬盘|硬盘|磁盘|Disk|Storage)/i.test(t)
     && !/(?:SSD|NVMe|固态硬盘|硬盘|磁盘|Disk|Storage)[^·]{0,10}\d/i.test(t)) miss.push("磁盘");
-  if (!/Gbps|Mbps|带宽|端口/i.test(t)) miss.push("带宽");
+  if (!/Gbps|Mbps|Gb\/s|Mb\/s|带宽|端口/i.test(t)) miss.push("带宽");
   if (!/\d+(?:\.\d+)?\s*(?:TB|GB)\s*(?:\/\s*月|月|流量|Bandwidth|Transfer)/i.test(t)
     && !/月流量|流量\s*[:：]?\s*\d/i.test(t)) miss.push("月流量");
   return miss;
@@ -666,7 +669,7 @@ export function parsePlanInfo(html, pageUrl = "") {
   // adjacent-only pattern missed every one of these on device.
   // Label-first first: "RAM 1 GB STORAGE 30 GB" must not read the
   // RAM figure as disk just because STORAGE follows it.
-  const disk = text.match(/(?:STORAGE|SSD|NVMe|Disk|固态硬盘|硬盘|存储)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:GB|G)\b/i)
+  const disk = text.match(/(?:STORAGE|SSD|NVMe|Disk|固态硬盘|硬盘|存储)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:GBs?|G)\b/i)
     || text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)s?\s+(?:of\s+)?(?:Pure\s+|RAID-?10\s+|SSD-?Cached\s+|Cached\s+)*(?:SSD|NVMe)\s*(?:Disk|Storage)?\b/i)
     || text.match(/(\d+(?:\.\d+)?)\s*(?:GB|G)s?\s+(?:of\s+)?(?:Pure\s+|RAID-?10\s+)*(?:Disk|Storage|固态硬盘|硬盘|存储)/i)
     // Create pages (CloudCone app create, verified 2026-12-30): the
@@ -687,8 +690,10 @@ export function parsePlanInfo(html, pageUrl = "") {
   if (bw) bits.push(`${bw[1]}${bw[2].toUpperCase()}/月`);
   // Port speed belongs in the config string too (Alex 2026-12-30):
   // "1 Gbps 网络端口" -> 1Gbps端口， beside the monthly bandwidth.
-  const port = text.match(/(\d+(?:\.\d+)?)\s*(Gbps|Mbps)\b/i);
-  if (port) bits.push(`${port[1]}${port[2].replace(/gbps/i, "Gbps").replace(/mbps/i, "Mbps")}端口`);
+  // CloudCone writes it "4 TB/月，1 Gb/s" (screenshot 2026-12-30),
+  // so Gb/s / Mb/s / Gbit/s count too, normalized to Gbps/Mbps.
+  const port = text.match(/(\d+(?:\.\d+)?)\s*(Gbps|Mbps|Gb\/s|Mb\/s|Gbit\/s|Mbit\/s)\b/i);
+  if (port) bits.push(`${port[1]}${/^(?:g)/i.test(port[2]) ? "Gbps" : "Mbps"}端口`);
   // IP info belongs in the config string too (Alex 2026-12-30):
   // how many IPv4 addresses, whether IPv6 exists. Only what the
   // page actually states — no mention, no entry, never guessed.
@@ -734,7 +739,7 @@ export function parsePlanInfo(html, pageUrl = "") {
 const CONFIG_FEATURES = [
   /内存|\bRAM\b|Memory/i, /vCore|vCPU|\bCPU\b|\bcores?\b|核(?!心)/i,
   /固态硬盘|硬盘|\bSSD\b|\bNVMe\b|Disk|Storage|存储/i,
-  /带宽|Bandwidth|Transfer|流量/i, /Gbps|Mbps|端口|Port\b/i,
+  /带宽|Bandwidth|Transfer|流量/i, /Gbps|Mbps|Gb\/s|Mb\/s|端口|Port\b/i,
   /IPv4|IPv6|IP\s*地址/i, /\bTB\b.*(?:月|monthly)|月带宽/i,
   /数据中心|Datacenter|机房|操作系统|Operating System/i,
 ];
