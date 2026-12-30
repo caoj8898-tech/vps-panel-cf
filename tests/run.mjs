@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261230.8", "single VERSION constant is v20261230.8");
+    eq(VERSION, "v20261230.9", "single VERSION constant is v20261230.9");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -2335,6 +2335,11 @@ async function main() {
       "open button left of edit");
     ok(DASHBOARD_HTML.includes("p.order_url") && DASHBOARD_HTML.includes("p.stock_url"),
       "open link falls back to stock url, hidden when neither");
+    ok(DASHBOARD_HTML.includes('class="racts"') && DASHBOARD_HTML.includes('class="ract1"')
+      && DASHBOARD_HTML.includes('class="ract3"')
+      && DASHBOARD_HTML.includes(".racts { flex-direction: column; align-items: flex-end;")
+      && DASHBOARD_HTML.includes(".rrow.plan .grow { flex: 1 1 auto; min-width: 0; }"),
+      "mobile plan row: text left wide, controls stacked in rows right");
     ok(DASHBOARD_HTML.includes("等下一轮检查确认原因"),
       "unknown without recorded reason still shows placeholder reason");
     ok(DASHBOARD_HTML.includes("ptrAllowed") && DASHBOARD_HTML.includes("松开刷新")
@@ -2342,9 +2347,11 @@ async function main() {
       "mobile pull-to-refresh with version check present");
     ok(DASHBOARD_HTML.includes('ptrShowVersion("已更新到 __VERSION__")')
       && DASHBOARD_HTML.includes('ptrShowVersion("已是最新 __VERSION__")')
-      && DASHBOARD_HTML.includes('sessionStorage.setItem("ptrUpdatedVersion", d.version)')
+      && DASHBOARD_HTML.includes('localStorage.setItem("ptrPull"')
+      && DASHBOARD_HTML.includes('localStorage.getItem("ptrPull")')
+      && DASHBOARD_HTML.includes("overscroll-behavior-y: none")
       && DASHBOARD_HTML.includes("}, 2500);"),
-      "pull-to-refresh shows version capsule ~2.5s (updated / latest)");
+      "pull-to-refresh shows version capsule ~2.5s (updated / latest), durable marker + native PTR disabled");
     ok(DASHBOARD_HTML.includes('localStorage.getItem("panelLastVersion")')
       && DASHBOARD_HTML.includes('window.innerWidth > 520 && ptrLastVer')
       && DASHBOARD_HTML.includes('ptrVerNum("__VERSION__") > ptrVerNum(ptrLastVer)'),
