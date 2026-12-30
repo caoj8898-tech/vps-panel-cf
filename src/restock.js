@@ -169,8 +169,34 @@ export function validatePublicUrl(raw) {
   return { ok: true, url: u.toString() };
 }
 
+// Cloudflare-style bot walls answer either 403 or a 200 challenge page
+// ("Just a moment..." / 请稍候… / cf-challenge). The 200 variant used to
+// fall through to 页面无库存标记， hiding the real reason. Detect it so
+// the UI can say 页面被拦截（人机验证） and the fetch can retry.
+export function isChallengePage(text) {
+  const t = String(text || "").slice(0, 20000).toLowerCase();
+  return t.includes("just a moment") || t.includes("请稍候") ||
+    t.includes("attention required") || t.includes("cf-challenge") ||
+    t.includes("challenge-platform") || t.includes("verify you are human") ||
+    t.includes("checking your browser") || t.includes("enable javascript and cookies");
+}
+
+const UA_MOBILE = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+const UA_DESKTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
 // Fetch one page with manual redirect validation, timeout and size cap.
+// On a bot-wall answer (401/403/429/503 or a 200 challenge page) retry
+// once with a desktop fingerprint: some stores wall the mobile UA /
+// Worker egress on first sight and let the second shape through. The
+// retry is failure-only, so quota cost is bounded by blocked plans.
 export async function fetchStockPage(fetchFn, rawUrl) {
+  const first = await fetchStockPageOnce(fetchFn, rawUrl, UA_MOBILE, "zh-CN,zh;q=0.9,en;q=0.8");
+  if (first.ok || !first.blocked) return first;
+  const second = await fetchStockPageOnce(fetchFn, rawUrl, UA_DESKTOP, "en-US,en;q=0.9");
+  return second.ok ? second : first;
+}
+
+async function fetchStockPageOnce(fetchFn, rawUrl, ua, acceptLang) {
   let cur = validatePublicUrl(rawUrl);
   if (!cur.ok) return { ok: false, error: cur.error, text: "", final_url: "" };
   let url = cur.url;
@@ -183,9 +209,9 @@ export async function fetchStockPage(fetchFn, rawUrl) {
         r = await fetchFn(url, {
           method: "GET", redirect: "manual",
           headers: {
-            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+            "User-Agent": ua,
             Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
-            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            "Accept-Language": acceptLang,
           },
           ...(ctrl ? { signal: ctrl.signal } : {}),
         });
@@ -207,7 +233,7 @@ export async function fetchStockPage(fetchFn, rawUrl) {
     }
     if (status < 200 || status >= 300) {
       const blocked = [401, 403, 429, 503].includes(status);
-      return { ok: false, status,
+      return { ok: false, status, blocked,
         error: blocked ? `页面被拦截（${status}）` : `页面返回 ${status || "未知状态"}`,
         text: "", final_url: url };
     }
@@ -231,6 +257,10 @@ export async function fetchStockPage(fetchFn, rawUrl) {
     } catch (e) {
       return { ok: false, error: "读取页面失败：" + String(e?.message || e).slice(0, 80), text: "", final_url: url };
     }
+    if (isChallengePage(text)) {
+      return { ok: false, status, blocked: true,
+        error: "页面被拦截（人机验证）", text: "", final_url: url };
+    }
     return { ok: true, status, text, final_url: url };
   }
   return { ok: false, error: "跳转太多", text: "", final_url: url };
@@ -247,7 +277,13 @@ export function htmlToText(html) {
 }
 
 const OUT_MARKERS = ["out of stock", "sold out", "0 available", "售罄", "缺货", "已售完", "无货", "暂时无货"];
-const IN_MARKERS = ["add to cart", "order now", "in stock", "有货", "立即购买", "立即订购", "现在购买"];
+// WHMCS cart-add pages (RackNerd/GreenCloud order links) show no
+// "Order Now" when in stock: they show the configure form instead
+// (billing cycle / hostname / root password), while sold out shows
+// "Out of Stock ... not available for ordering". The configure-form
+// phrases are the in-stock markers for those pages.
+const IN_MARKERS = ["add to cart", "order now", "in stock", "有货", "立即购买", "立即订购", "现在购买",
+  "configure your server", "choose billing cycle", "root password"];
 
 function markerVerdict(text) {
   const t = text.toLowerCase();
@@ -426,14 +462,24 @@ export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn, persistFn
   for (const plan of cfg.plans.slice(0, RESTOCK_MAX_PLANS)) {
     if (!plan.enabled) continue;
     checked++;
-    const page = await fetchStockPage(fetchFn, plan.stock_url);
+    let page = await fetchStockPage(fetchFn, plan.stock_url);
     plan.last_checked_at = nowSec;
+    let verdict = page.ok ? parseStock(page.text, plan.name) : "unknown";
+    if (verdict === "unknown" && plan.order_url && plan.order_url !== plan.stock_url) {
+      // Stock page walled/unreadable (PickMyVPS & co. behind bot
+      // checks): the official order page carries the same verdict
+      // (WHMCS configure form = in stock, Out of Stock = sold out).
+      const orderPage = await fetchStockPage(fetchFn, plan.order_url);
+      if (orderPage.ok) {
+        const ov = parseStock(orderPage.text, plan.name);
+        if (ov !== "unknown") { page = orderPage; verdict = ov; }
+      }
+    }
     if (!page.ok) {
       plan.last_result = "unknown";
       plan.last_error = page.error || "抓取失败";
       continue;
     }
-    const verdict = parseStock(page.text, plan.name);
     plan.last_result = verdict;
     if (verdict === "unknown") {
       plan.last_error = "页面无库存标记";

@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261230.5", "single VERSION constant is v20261230.5");
+    eq(VERSION, "v20261230.6", "single VERSION constant is v20261230.6");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -2246,6 +2246,53 @@ async function main() {
     eq(cfgE.plans[0].last_result, "out", "pickmyvps fixture verdict out in tick");
     eq(cfgE.plans[0].last_error, "", "clean verdict clears reason");
 
+    // Bot-wall reality (2026-12-30 sandbox): PickMyVPS + RackNerd cart
+    // answer 403 "Just a moment..." to non-browser egress; the pages
+    // themselves carry clear markers. 200 challenge pages must read as
+    // 被拦截（人机验证）, a blocked fetch retries once with desktop UA,
+    // and a walled stock page falls back to the official order page.
+    eq(parseStock("<p>Out of Stock The plan you selected is out of stock and not available for ordering at this time.</p>",
+      "RackNerd 黑五 1GB"), "out", "racknerd cart sold-out page reads out");
+    eq(parseStock("<h2>Configure Your Server</h2><p>Choose Billing Cycle</p><p>Hostname</p><p>Root Password</p>",
+      "RackNerd 黑五 1GB"), "in", "whmcs configure form reads in stock");
+    {
+      let calls = 0;
+      const cfgW = normalizeRestock({ seeded: true, enabled: true, interval_min: 20,
+        last_check_at: 0, plans: [{ id: "w1", name: "绿云 BudgetKVMAZ-2",
+          stock_url: "https://example.com/stock", order_url: "https://example.com/stock",
+          enabled: true, status: "out" }] });
+      await runRestockTick(cfgW, T0, { notifyFn: uNotify, fetchFn: async () => {
+        calls++;
+        return calls === 1
+          ? new Response("<title>Just a moment...</title>cf-challenge", { status: 200 })
+          : new Response(pickOut);
+      } });
+      eq(calls, 2, "challenge page retried once with desktop fingerprint");
+      eq(cfgW.plans[0].last_result, "out", "retry verdict used");
+      const cfgW2 = normalizeRestock({ seeded: true, enabled: true, interval_min: 20,
+        last_check_at: 0, plans: [{ id: "w2", name: "绿云 BudgetKVMAZ-2",
+          stock_url: "https://example.com/stock", order_url: "https://example.com/stock",
+          enabled: true, status: "out" }] });
+      await runRestockTick(cfgW2, T0, { notifyFn: uNotify,
+        fetchFn: async () => new Response("<title>请稍候…</title>challenge-platform", { status: 200 }) });
+      eq(cfgW2.plans[0].last_error, "页面被拦截（人机验证）", "200 challenge reason is blocked, not no-marker");
+      // Stock page walled, order page readable -> order verdict wins.
+      const cfgW3 = normalizeRestock({ seeded: true, enabled: true, interval_min: 20,
+        last_check_at: 0, plans: [{ id: "w3", name: "绿云 BudgetKVMLA-2",
+          stock_url: "https://example.com/stock", order_url: "https://example.com/order",
+          enabled: true, status: "out" }] });
+      await runRestockTick(cfgW3, T0, { notifyFn: uNotify, fetchFn: async (url) =>
+        String(url).includes("/order")
+          ? new Response("<p>Out of Stock</p>")
+          : new Response("cf", { status: 403 }) });
+      eq(cfgW3.plans[0].last_result, "out", "order page fallback verdict when stock page walled");
+      eq(cfgW3.plans[0].last_error, "", "fallback verdict clears blocked reason");
+    }
+    // Mobile restock button sits just below the domain-reminder line:
+    // top:-48px (up 8px from -40), title row reserve unchanged.
+    ok(DASHBOARD_HTML.includes("h1 .restockbtn { position: absolute; right: 0; top: -48px;"),
+      "mobile restock button raised toward domain line");
+
     // Edit plan: prefill is UI-side; API update saves, address change
     // resets verdict/unseen/stale coupon, refetch coupon kept.
     ok(DASHBOARD_HTML.includes("openRestockEdit") && DASHBOARD_HTML.includes("编辑盯货套餐")
@@ -2275,7 +2322,7 @@ async function main() {
       "restock button normal colour matches sort button");
     ok(DASHBOARD_HTML.includes(".restockbtn.unseen { background: #30d158"),
       "restock button green when unseen");
-    ok(DASHBOARD_HTML.includes("h1 .restockbtn { position: absolute; right: 0; top: -40px;"),
+    ok(DASHBOARD_HTML.includes("h1 .restockbtn { position: absolute; right: 0; top: -48px;"),
       "mobile restock button on row above sort/gear");
     ok(DASHBOARD_HTML.includes('class="redit"') && DASHBOARD_HTML.includes(">编辑</button>"),
       "per-plan blue edit button present");
