@@ -30,7 +30,7 @@ import { normalizeDomainReminders, domainReminderView, runDomainReminders, nextC
 export { normalizeDomainReminders, domainReminderView, runDomainReminders } from "./domain-reminders.js";
 import { geoView, geoNeedsLookup, lookupIpGeo, cleanIp, cleanGeoText } from "./ip-geo.js";
 export { geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh } from "./ip-geo.js";
-import { normalizeRestock, normalizeRestockPlan, restockView, runRestockTick, fetchStockPage, parsePlanInfo, validatePublicUrl, takeProbeTasks, applyProbeResults, RESTOCK_MAX_PLANS, RESTOCK_MIN_INTERVAL, RESTOCK_MAX_INTERVAL } from "./restock.js";
+import { normalizeRestock, normalizeRestockPlan, restockView, runRestockTick, fetchStockPage, parsePlanInfo, validatePublicUrl, takeProbeTasks, applyProbeResults, RESTOCK_MAX_PLANS, RESTOCK_MIN_INTERVAL, RESTOCK_MAX_INTERVAL, RESTOCK_MANUAL_MIN_GAP_SEC } from "./restock.js";
 export { normalizeRestock, runRestockTick, parseStock, parseCoupon, parsePlanInfo, validatePublicUrl, DEFAULT_RESTOCK_PLANS, takeProbeTasks, applyProbeResults, queueProbeTask } from "./restock.js";
 import { ICON_512_B64, ICON_192_B64, APPLE_TOUCH_ICON_B64, FAVICON_B64 } from "./icons.js";
 export { VERSION };
@@ -1818,7 +1818,7 @@ export function restockOf(settings) {
 // advanced while paused, so the first cron after resume checks at once.
 // The 2-minute cron only does a due-check; a due round fetches each
 // enabled plan once.
-async function runRestockCronTick(db, settings, nowSec, fetchFn) {
+async function runRestockCronTick(db, settings, nowSec, fetchFn, { force = false } = {}) {
   const cfg = restockOf(settings);
   if (!cfg.enabled || monitorState(settings).paused)
     return { ran: false, checked: 0, notified: [] };
@@ -1829,7 +1829,7 @@ async function runRestockCronTick(db, settings, nowSec, fetchFn) {
     probeAvailable = num(st?.m) > 0 && nowSec - num(st.m) < 180;
   } catch { }
   const res = await runRestockTick(cfg, nowSec, {
-    fetchFn, probeAvailable,
+    fetchFn, probeAvailable, force,
     persistFn: async (c) => {
       settings.restock = JSON.stringify(c);
       await setSetting(db, "restock", settings.restock);
@@ -2498,6 +2498,27 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     if (error) return json({ error: "请求格式不对" }, error);
     const cfg = restockOf(settings);
     const action = String(data.action || "");
+    if (action === "check_now") {
+      // 立即检查： one full round right now (blocked plans queue probe
+      // tasks the same way), rate-limited so the button cannot be
+      // spammed into extra outbound fetches.
+      if (!cfg.enabled)
+        return json({ ok: false, error: "补货提醒总开关关着，先打开再检查",
+          restock: restockView(cfg, nowSec) }, 409);
+      if (monitorState(settings).paused)
+        return json({ ok: false, error: "监控总开关暂停中，恢复监控后才能检查",
+          restock: restockView(cfg, nowSec) }, 409);
+      const wait = RESTOCK_MANUAL_MIN_GAP_SEC - (nowSec - (cfg.last_manual_check_at || 0));
+      if (cfg.last_manual_check_at && wait > 0)
+        return json({ ok: false, error: `刚查过，${wait} 秒后再点立即检查`,
+          wait_sec: wait, restock: restockView(cfg, nowSec) }, 429);
+      cfg.last_manual_check_at = nowSec;
+      settings.restock = JSON.stringify(cfg);
+      await setSetting(db, "restock", settings.restock);
+      const res = await runRestockCronTick(db, settings, nowSec, fetchFn, { force: true });
+      return json({ ok: true, checked: res.checked, notified: res.notified,
+        restock: restockView(restockOf(settings), nowSec) });
+    }
     const findPlan = () => cfg.plans.find((x) => x.id === String(data.id || ""));
     if (action === "toggle_master") {
       if (typeof data.enabled !== "boolean") return json({ error: "enabled 必须是 true 或 false" }, 400);

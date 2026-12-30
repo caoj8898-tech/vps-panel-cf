@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261230.12", "single VERSION constant is v20261230.12");
+    eq(VERSION, "v20261230.13", "single VERSION constant is v20261230.13");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -2107,6 +2107,44 @@ async function main() {
     eq(rr.json.restock.plans.find((p) => p.id === "seed-gc-az").status, "in",
       "cron restock status persisted");
     eq(rr.json.restock.last_check_at, T0, "cron last check persisted");
+
+    // 立即检查 (Alex): force round bypasses the interval due-check,
+    // backend rate-limits manual checks to one per 60s.
+    {
+      let manualFetches = 0;
+      const manualFetch = async () => { manualFetches++;
+        return new Response("<p>Out of Stock 0 Available 售罄</p>"); };
+      // last_check_at is T0 and interval is 20min: not due, but manual runs
+      let mr = await req(envCron, "/api/restock", { method: "POST", headers: authCron,
+        now: T0 + 60, fetchFn: manualFetch, body: { action: "check_now" } });
+      eq(mr.json.ok, true, "check_now runs before interval due");
+      eq(mr.json.checked, 7, "check_now checks all enabled plans");
+      eq(mr.json.restock.last_check_at, T0 + 60, "check_now updates last check time");
+      eq(mr.json.restock.next_check_at, T0 + 60 + 20 * 60, "check_now pushes next auto check");
+      ok(manualFetches >= 7, "check_now really fetched stock pages");
+      const fetchesAfterFirst = manualFetches;
+      mr = await req(envCron, "/api/restock", { method: "POST", headers: authCron,
+        now: T0 + 90, fetchFn: manualFetch, body: { action: "check_now" } });
+      eq(mr.status, 429, "check_now within 60s rate-limited");
+      ok(mr.json.error.includes("秒后再点"), "rate limit tells wait seconds");
+      eq(manualFetches, fetchesAfterFirst, "rate-limited: zero fetches");
+      mr = await req(envCron, "/api/restock", { method: "POST", headers: authCron,
+        now: T0 + 121, fetchFn: manualFetch, body: { action: "check_now" } });
+      eq(mr.json.ok, true, "check_now allowed again after 60s");
+      await req(envCron, "/api/restock", { method: "POST", headers: authCron,
+        now: T0 + 200, body: { action: "toggle_master", enabled: false } });
+      mr = await req(envCron, "/api/restock", { method: "POST", headers: authCron,
+        now: T0 + 300, fetchFn: manualFetch, body: { action: "check_now" } });
+      eq(mr.status, 409, "check_now with master off rejected with hint");
+      await req(envCron, "/api/restock", { method: "POST", headers: authCron,
+        now: T0 + 300, body: { action: "toggle_master", enabled: true } });
+      ok(DASHBOARD_HTML.includes('class="rcheck" onclick="checkRestockNow()"'),
+        "immediate-check button rendered under interval row");
+      ok(DASHBOARD_HTML.includes("检查中…") && DASHBOARD_HTML.includes("restockChecking"),
+        "check button busy state prevents repeat taps");
+      ok(DASHBOARD_HTML.includes("restockPollStart") && DASHBOARD_HTML.includes("probe_tasks"),
+        "sheet polls for probe results while open");
+    }
 
     // PickMyVPS real page structure (fetched 2026-12-30): visible 售罄
     // badge plus stats text containing bare 有货 （有货比例/有货 1%) and

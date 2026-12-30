@@ -15,6 +15,7 @@ export const RESTOCK_MAX_PLANS = 20;
 export const RESTOCK_MIN_INTERVAL = 5;
 export const RESTOCK_MAX_INTERVAL = 120;
 export const RESTOCK_DEFAULT_INTERVAL = 20;
+export const RESTOCK_MANUAL_MIN_GAP_SEC = 60; // 立即检查 anti-spam floor
 export const RESTOCK_FETCH_TIMEOUT_MS = 8000;
 export const RESTOCK_MAX_BYTES = 512 * 1024;
 export const RESTOCK_MAX_REDIRECTS = 3;
@@ -133,6 +134,7 @@ export function normalizeRestock(raw) {
       : RESTOCK_DEFAULT_INTERVAL,
     seeded: true,
     last_check_at: Math.max(0, Math.trunc(Number(v.last_check_at) || 0)),
+    last_manual_check_at: Math.max(0, Math.trunc(Number(v.last_manual_check_at) || 0)),
     probe_tasks: probeTasks,
     plans,
   };
@@ -588,9 +590,11 @@ export async function applyProbeResults(cfg, results, nowSec, { notifyFn, persis
 // notifyFn(text, plan) -> {ok:[], failed:[]} like worker.notify.
 // Coupon search happens ONLY on a sold-out -> in-stock transition here
 // (the other moment is add-time auto-fetch in the API layer).
-export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn, persistFn, probeAvailable = false }) {
+export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn, persistFn, probeAvailable = false, force = false }) {
   if (!cfg.enabled) return { ran: false, checked: 0, notified: [] };
-  if (cfg.last_check_at && nowSec - cfg.last_check_at < cfg.interval_min * 60)
+  // force = the 立即检查 button: same full round (incl. probe queueing
+  // for blocked plans), just not gated on the interval due-check.
+  if (!force && cfg.last_check_at && nowSec - cfg.last_check_at < cfg.interval_min * 60)
     return { ran: false, checked: 0, notified: [] };
   cfg.last_check_at = nowSec;
   const notified = [];
