@@ -2182,6 +2182,33 @@ async function main() {
       `cloudcone fetch Gb/s + split IPv4 (${ccShotFetch.note})`);
     eq(parseIpInfo("IPV4 ADDRESS\n1\nIPs").join(","), "1个IPv4",
       "split-line ipv4 label/value/unit");
+    // Real CloudCone create-page structure (fetched 2026-12-30):
+    // each resource is an h6 label + readonly number input + unit
+    // span; the IPv4 input id is just "ip", so visible text and
+    // id+value pairing both lose the count (.33 device miss).
+    // Nearby-label pairing must recover all four sliders.
+    const ccReal = "<title>Create VPS &mdash; CLOUDCONE</title>"
+      + '<div class="content" id="cpu"><h6 class="category">CPU</h6><h1 class="title">'
+      + '<div class="input-group"><input id="cpu" type="number" value="1" class="form-control" readonly>'
+      + '<span class="input-group-addon">CORES</span></div></h1></div>'
+      + '<div class="content" id="ram"><h6 class="category">RAM</h6><h1 class="title">'
+      + '<div class="input-group"><input id="ram" type="number" value="1024" class="form-control" readonly>'
+      + '<span class="input-group-addon">MB</span></div></h1></div>'
+      + '<div class="content" id="disk"><h6 class="category">DISK</h6><h1 class="title">'
+      + '<div class="input-group"><input id="disk" type="number" value="25" class="form-control" readonly>'
+      + '<span class="input-group-addon">GBs</span></div></h1></div>'
+      + '<div class="content" id="ips"><h6 class="category">IPv4 Address</h6><h1 class="title">'
+      + '<div class="input-group"><input id="ip" type="number" value="1" class="form-control" readonly>'
+      + '<span class="input-group-addon">IPs</span></div></h1></div>'
+      + "<p>洛杉矶 带宽 4 TB/月，1 Gb/s 总计 每年18.28美元</p><button>登录部署</button>";
+    const ccRealInfo = parsePlanInfo(ccReal, "https://app.cloudcone.com/vps/522/create");
+    ok(ccRealInfo.note.includes("1个IPv4"),
+      `cloudcone real slider structure ipv4 via nearby label (${ccRealInfo.note})`);
+    ok(ccRealInfo.note.includes("1核1G") && ccRealInfo.note.includes("25G SSD")
+      && ccRealInfo.note.includes("4TB/月") && ccRealInfo.note.includes("1Gbps端口"),
+      `cloudcone real slider structure config complete (${ccRealInfo.note})`);
+    eq(ccRealInfo.missing_config.length, 0,
+      "cloudcone real structure no missing required config");
     eq(configMissingFromNote("洛杉矶 · 1核1G · 25G SSD · 4TB/月 · 1 Gb/s").length, 0,
       "hand-written Gb/s counts as bandwidth");
     // Complete page scan (Alex 2026-12-30): visible text + input

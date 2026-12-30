@@ -380,6 +380,36 @@ export function isGenericTitle(cand) {
 export function pageScanText(raw) {
   const src = String(raw || "");
   const parts = [htmlToText(src)];
+  // Slider/input config paired with its NEARBY LABEL (real CloudCone
+  // create page, fetched 2026-12-30): the IPv4 card is
+  //   <h6 class="category">IPv4 Address</h6>
+  //   <input id="ip" type="number" value="1"> <span>IPs</span>
+  // Visible text keeps "IPv4 Address IPs" (value dropped), and the
+  // id is just "ip", so name/id+value pairing yields "ip 1" — no
+  // IPv4 anywhere near the count, and .33 still missed it on
+  // device. Pair every valued input with the nearest preceding
+  // heading/label text (and the unit right after it), generically:
+  // "IPv4 Address 1 IPs", "CPU 1 CORES", "DISK 25 GBs".
+  const labels = [...src.matchAll(/<(?:h[1-6]|label|legend|th|dt)[^>]*>([\s\S]*?)<\/(?:h[1-6]|label|legend|th|dt)>/gi)]
+    // Wrapper headings contain the input itself (CloudCone h1.title
+    // wraps slider + unit; its text is just "IPs"/"GBs") — they are
+    // not labels and would shadow the real h6 label before them.
+    .filter((m) => !/<(?:input|div|select|textarea)\b/i.test(m[1]))
+    .map((m) => ({ at: m.index, text: htmlToText(m[1]) }))
+    .filter((l) => l.text && l.text.length <= 40);
+  for (const m of src.matchAll(/<input\b[^>]*>/gi)) {
+    const valM = m[0].match(/\bvalue\s*=\s*["']([^"']+)["']/i);
+    if (!valM || !valM[1].trim()) continue;
+    let label = "";
+    for (const l of labels) {
+      if (l.at < m.index && m.index - l.at <= 1200) label = l.text;
+      else if (l.at >= m.index) break;
+    }
+    if (!label) continue;
+    const unit = htmlToText(src.slice(m.index + m[0].length, m.index + m[0].length + 200))
+      .split(" ")[0] || "";
+    parts.push(`${label} ${valM[1].trim()} ${/^[A-Za-z]{1,8}$/.test(unit) ? unit : ""}`.trim());
+  }
   for (const tag of src.match(/<[^>]+>/g) || []) {
     const nameM = tag.match(/(?:name|id)\s*=\s*["']([^"']+)["']/i);
     const valM = tag.match(/\bvalue\s*=\s*["']([^"']*)["']/i);
