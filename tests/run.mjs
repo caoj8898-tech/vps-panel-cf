@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261230.3", "single VERSION constant is v20261230.3");
+    eq(VERSION, "v20261230.4", "single VERSION constant is v20261230.4");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -2235,6 +2235,27 @@ async function main() {
       "mobile restock button on second row");
     ok(DASHBOARD_HTML.includes("🟢 新货上架 · 点我确认"), "new-stock marker present");
     ok(DASHBOARD_HTML.includes("p.last_error"), "unknown reason rendered beside status");
+
+    // Summary count capsule: 共 N 台 · 在线 X 台 (+ 离线 Y 台 only when
+    // some offline), green/red dots, red rim when offline present.
+    {
+      const m = DASHBOARD_HTML.match(/function countCapHtml[\s\S]*?\n}/);
+      ok(!!m, "count capsule helper present");
+      const countCapHtml = eval("(" + m[0].replace("function countCapHtml", "function") + ")");
+      const all = countCapHtml(2, 2);
+      ok(all.includes("共 <b>2 台</b>") && all.includes("在线 2 台") && !all.includes("离线")
+        && !all.includes("hasoff"), "capsule all online: no offline segment", all);
+      const part = countCapHtml(5, 3);
+      ok(part.includes("共 <b>5 台</b>") && part.includes("在线 3 台")
+        && part.includes("离线 2 台") && part.includes("hasoff"),
+        "capsule partial offline: red segment + rim", part);
+      const none = countCapHtml(3, 0);
+      ok(none.includes("在线 0 台") && none.includes("离线 3 台") && none.includes("hasoff"),
+        "capsule all offline", none);
+      ok(DASHBOARD_HTML.includes(".summary .countcap.hasoff { border-color: #f0b3ad; background: #fdf0ef; }")
+        && DASHBOARD_HTML.includes(".con { color: #4ade80; }"),
+        "capsule light/dark colours present");
+    }
 
     // Backup export/import carries restock.
     const expR = await req(envR, "/api/settings/export", { headers: authR });
