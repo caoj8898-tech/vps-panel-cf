@@ -2742,6 +2742,14 @@ async function main() {
         && !DASHBOARD_HTML.includes("min-width: 230px")
         && !DASHBOARD_HTML.includes("max-width: 300px"),
         "reason wraps inside fixed right column like mobile, sheet widened, no squeeze");
+      // Mobile form width (Alex 2026-12-30): iOS auto-zooms the page
+      // when a focused input font is <16px, pushing the sheet's right
+      // edge off-screen; mobile form fields are 16px, sheet capped at
+      // 100vw with no horizontal scroll, long URLs cannot stretch it.
+      ok(DASHBOARD_HTML.includes("@media (max-width: 520px) { .rsheet .rform input, .rsheet .rform select, .rsheet .rform textarea, .sheet .sheetsearch input { font-size: 16px; } }")
+        && DASHBOARD_HTML.includes(".rsheet { max-height: 88vh; max-width: 100vw; overflow-y: auto; overflow-x: hidden;")
+        && DASHBOARD_HTML.includes(".rform input, .rform select, .rform textarea { width: 100%; max-width: 100%; min-width: 0;"),
+        "mobile form: 16px fields (no iOS focus zoom), sheet <=100vw, no h-overflow");
       // Immediate check (force) runs the same chain incl. aggregator.
       const cfgForce = normalizeRestock({ seeded: true, enabled: true, interval_min: 20,
         last_check_at: tnaNow, plans: [{ id: "seed-tna", name: "TNAHosting SSD KVM 1GB",
