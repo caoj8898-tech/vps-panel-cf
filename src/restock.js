@@ -50,7 +50,12 @@ export const DEFAULT_RESTOCK_PLANS = [
   { id: "seed-tna", name: "TNAHosting SSD KVM 1GB", note: "芝加哥 · 2核1G · 30G SSD · 15TB/月", price: 16,
     stock_url: "https://tnahosting.net/billing/index.php/store/kvm-ssd/ssd-kvm-1gb",
     order_url: "https://tnahosting.net/billing/index.php/store/kvm-ssd/ssd-kvm-1gb",
-    fallback_url: "https://tnahosting.net/billing/index.php/store/kvm-ssd" },
+    fallback_url: "https://tnahosting.net/billing/index.php/store/kvm-ssd",
+    // Fourth ring: aggregator page (JSON-LD availability). TNAHosting's
+    // own pages wall both Worker and probe egress (403, 2026-12-30);
+    // CrowsNest re-checks daily, verdict is freshness-gated below and
+    // labelled with its data date so stale data never silently counts.
+    alt_url: "https://crowsnest.network/plan/tnahosting/ssd-kvm-1gb/" },
 ];
 
 function cleanText(v, max) { return String(v ?? "").trim().slice(0, max); }
@@ -76,6 +81,10 @@ export function normalizeRestockPlan(p) {
     // stored before this field existed get it backfilled by id.
     fallback_url: cleanText(p.fallback_url, 600) ||
       (DEFAULT_RESTOCK_PLANS.find((d) => d.id === id)?.fallback_url || ""),
+    // alt_url: fourth verdict source (aggregator), tried only after
+    // stock/order/fallback all fail; seed plans backfilled by id.
+    alt_url: cleanText(p.alt_url, 600) ||
+      (DEFAULT_RESTOCK_PLANS.find((d) => d.id === id)?.alt_url || ""),
     enabled: p.enabled !== false,
     status: ["in", "out", "unknown"].includes(p.status) ? p.status : "unknown",
     last_result: ["in", "out", "unknown", ""].includes(p.last_result) ? p.last_result : "",
@@ -96,7 +105,11 @@ export function normalizeRestockPlan(p) {
       (["in"].includes(p.status) && p.acked !== true),
     // last_error: short human reason shown beside 无法识别 (blocked /
     // no stock marker / fetch failure), cleared on a clean verdict.
-    last_error: cleanText(p.last_error, 160),
+    last_error: cleanText(p.last_error, 300),
+    // last_diag: per-address evidence of the latest round (status
+    // codes + snippet hit), shown under the status so one screenshot
+    // locates the stuck stage without server access.
+    last_diag: cleanText(p.last_diag, 300),
   };
 }
 
@@ -125,7 +138,7 @@ export function normalizeRestock(raw) {
       if (!t || typeof t !== "object") return null;
       const planId = cleanText(t.plan_id, 64);
       const urls = (Array.isArray(t.urls) ? t.urls : [])
-        .map((u) => cleanText(u, 600)).filter((u) => validatePublicUrl(u).ok).slice(0, 3);
+        .map((u) => cleanText(u, 600)).filter((u) => validatePublicUrl(u).ok).slice(0, 4);
       const nonce = cleanText(t.nonce, 64);
       if (!planId || !urls.length || !nonce) return null;
       return { plan_id: planId, name: cleanText(t.name, 120), urls, nonce,
@@ -399,6 +412,45 @@ export function parseStock(html, planName = "") {
   return markerVerdict(text);
 }
 
+// Evidence for one fetched page: what the verdict rested on, in a few
+// characters for the diagnostic line （命中InStock / 标记out of stock /
+// 名称未出现 / 无标记）.
+export function stockHit(html, planName = "") {
+  const raw = String(html || "");
+  const availM = raw.match(/"availability"\s*:\s*"[^"]*?(OutOfStock|SoldOut|InStock|PreOrder)"/i);
+  if (availM) return "命中" + availM[1];
+  const text = htmlToText(raw).toLowerCase();
+  const words = String(planName || "").split(/[\s·]+/).filter(Boolean);
+  const cand = words.length > 1 ? words.slice(1).join(" ").toLowerCase() : "";
+  const nameSeen = cand && text.includes(cand);
+  for (const m of [...OUT_MARKERS, ...IN_MARKERS])
+    if (text.includes(m)) return (nameSeen ? "名称+标记" : "标记") + m;
+  return nameSeen ? "名称在·无标记" : "名称未出现·无标记";
+}
+
+// Aggregator freshness: "last checked Dec 29, 2026" (CrowsNest) or
+// "Last checked 29 Dec, 19:31 UTC" (ServerChaser). Returns
+// {ageDays, label} or null when no date is printed. Aggregator data
+// older than 3 days must not decide stock (stale InStock would
+// false-alert; stale OutOfStock would hide a restock).
+const MONTHS = { jan:0,feb:1,mar:2,apr:3,may:4,jun:5,jul:6,aug:7,sep:8,oct:9,nov:10,dec:11 };
+export function altFreshness(html, nowSec) {
+  const text = htmlToText(html);
+  let m = text.match(/last checked\s+([A-Za-z]{3})[a-z]*\s+(\d{1,2}),?\s+(\d{4})/i);
+  let y, mo, d;
+  if (m && MONTHS[m[1].toLowerCase()] !== undefined) { mo = MONTHS[m[1].toLowerCase()]; d = +m[2]; y = +m[3]; }
+  else {
+    m = text.match(/last checked\s+(\d{1,2})\s+([A-Za-z]{3})[a-z]*(?:,?\s+(\d{4}))?/i);
+    if (!m || MONTHS[m[2].toLowerCase()] === undefined) return null;
+    d = +m[1]; mo = MONTHS[m[2].toLowerCase()];
+    y = m[3] ? +m[3] : new Date(nowSec * 1000).getUTCFullYear();
+  }
+  const t = Date.UTC(y, mo, d) / 1000;
+  const ageDays = Math.max(0, Math.floor((nowSec - t) / 86400));
+  return { ageDays, label: `${mo + 1}-${d}` };
+}
+export const ALT_MAX_AGE_DAYS = 3;
+
 const COUPON_STOP = new Set(["CODE", "COUPON", "PROMO", "DISCOUNT", "CHECKOUT", "APPLY", "ENTER", "USING", "WITH", "YOUR", "THIS", "THAT", "FROM", "PAGE", "HTML", "HTTP", "HTTPS", "TRUE", "FALSE", "NULL", "NONE", "USD", "YEAR", "ANNUAL"]);
 export function parseCoupon(html) {
   const text = htmlToText(html);
@@ -540,9 +592,9 @@ export async function applyRestockVerdict(cfg, plan, verdict, pageText, nowSec, 
 // read (bot wall). Only the plan's own configured public stock/order
 // URLs are ever queued; one task per plan, replaced each round.
 export function queueProbeTask(cfg, plan, nowSec) {
-  const urls = [plan.stock_url, plan.order_url, plan.fallback_url]
+  const urls = [plan.stock_url, plan.order_url, plan.fallback_url, plan.alt_url]
     .filter((u, i, a) => u && a.indexOf(u) === i && validatePublicUrl(u).ok)
-    .slice(0, 3);
+    .slice(0, 4);
   if (!urls.length) return null;
   cfg.probe_tasks = (cfg.probe_tasks || []).filter((t) => t.plan_id !== plan.id);
   const task = { plan_id: plan.id, name: plan.name, urls,
@@ -584,19 +636,34 @@ export async function applyProbeResults(cfg, results, nowSec, { notifyFn, persis
       cfg.probe_tasks = cfg.probe_tasks.filter((t) => t !== task);
       continue;
     }
-    const pages = (Array.isArray(r.pages) ? r.pages : []).slice(0, 3)
+    const pages = (Array.isArray(r.pages) ? r.pages : []).slice(0, 4)
       .filter((pg) => pg && task.urls.includes(String(pg.url || "")))
       .map((pg) => ({ url: String(pg.url), status: Math.trunc(Number(pg.status) || 0),
         text: String(pg.text || "").slice(0, 65536) }));
     applied++;
-    let verdict = "unknown", verdictText = "", extraText = "";
+    let verdict = "unknown", verdictText = "", extraText = "", verdictSrc = "";
+    const labelOf = (url) => url === plan.stock_url ? "库存页"
+      : url === plan.order_url ? "下单页"
+      : url === plan.fallback_url ? "备用页" : "聚合站";
+    const diagParts = [];
     for (const pg of pages) {
-      if (pg.status >= 200 && pg.status < 300 && pg.text && !isChallengePage(pg.text)) {
-        const v = parseStock(pg.text, plan.name);
-        if (v !== "unknown" && verdict === "unknown") { verdict = v; verdictText = pg.text; }
-        else if (!extraText) extraText = pg.text;
+      const label = labelOf(pg.url);
+      if (!(pg.status >= 200 && pg.status < 300 && pg.text && !isChallengePage(pg.text))) {
+        diagParts.push(`${label}${pg.status || "失败"}${isChallengePage(pg.text) ? "人机验证" : ""}`);
+        continue;
       }
+      let v = parseStock(pg.text, plan.name);
+      let note = stockHit(pg.text, plan.name);
+      if (label === "聚合站") {
+        const fresh = altFreshness(pg.text, nowSec);
+        if (fresh && fresh.ageDays > ALT_MAX_AGE_DAYS) { v = "unknown"; note = `数据${fresh.label}已过期${fresh.ageDays}天`; }
+        else if (fresh) note += `·数据${fresh.label}`;
+      }
+      diagParts.push(`${label}${pg.status}${note}`);
+      if (v !== "unknown" && verdict === "unknown") { verdict = v; verdictText = pg.text; verdictSrc = label; }
+      else if (!extraText) extraText = pg.text;
     }
+    plan.last_diag = "探针 " + diagParts.join("·");
     if (verdict === "unknown") {
       // Generic fallback chain, last stage: this probe could not read
       // it either -> rotate to another probe automatically (up to 3
@@ -604,8 +671,7 @@ export async function applyProbeResults(cfg, results, nowSec, { notifyFn, persis
       // Alex exactly which stage it is stuck at.
       const blocked = pages.some((pg) => [401, 403, 429, 503].includes(pg.status) || isChallengePage(pg.text));
       const stageOf = (pg) => {
-        const label = pg.url === plan.stock_url ? "库存页"
-          : pg.url === plan.order_url ? "下单页" : "备用页";
+        const label = labelOf(pg.url);
         const why = [401, 403, 429, 503].includes(pg.status) ? `被拦截${pg.status}`
           : isChallengePage(pg.text) ? "人机验证"
           : pg.status >= 200 && pg.status < 300 ? "无标记" : `返回${pg.status || "失败"}`;
@@ -661,6 +727,8 @@ export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn, persistFn
       : (pg.blocked ? (pg.status && pg.status !== 200 ? `被拦截${pg.status}` : "人机验证")
                     : (pg.error || "抓取失败").replace(/^页面/, ""));
     const stages = [`库存页${stageWhy(page, verdict)}`];
+    const diag = [`库存页${page.status || "失败"}${page.ok ? stockHit(page.text, plan.name) : ""}`];
+    let verdictSrc = verdict !== "unknown" ? "库存页" : "";
     // Stock page walled/unreadable (PickMyVPS & co. behind bot
     // checks): the official order page carries the same verdict
     // (WHMCS configure form = in stock, Out of Stock = sold out);
@@ -668,15 +736,29 @@ export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn, persistFn
     // judged by the window around the plan name) is the third source.
     // Phoenix recovered via its category page while LA/SJC pid pages
     // stayed walled, so category is a first-class stage, not a hack.
-    for (const [label, url] of [["下单页", plan.order_url], ["备用页", plan.fallback_url]]) {
+    for (const [label, url] of [["下单页", plan.order_url], ["备用页", plan.fallback_url], ["聚合站", plan.alt_url]]) {
       if (verdict !== "unknown" || !url || url === plan.stock_url) continue;
       const alt = await fetchStockPage(fetchFn, url);
-      const av = alt.ok ? parseStock(alt.text, plan.name) : "unknown";
-      stages.push(`${label}${stageWhy(alt, av)}`);
+      let av = alt.ok ? parseStock(alt.text, plan.name) : "unknown";
+      let note = alt.ok ? stockHit(alt.text, plan.name) : "";
+      if (label === "聚合站" && alt.ok) {
+        // Fourth ring: aggregator verdict only with fresh data.
+        const fresh = altFreshness(alt.text, nowSec);
+        if (fresh && fresh.ageDays > ALT_MAX_AGE_DAYS) {
+          av = "unknown"; note = `数据${fresh.label}已过期${fresh.ageDays}天`;
+          stages.push(`聚合站数据过期（${fresh.label}）`);
+        } else {
+          if (fresh) note += `·数据${fresh.label}`;
+          stages.push(`聚合站${stageWhy(alt, av)}`);
+        }
+      } else stages.push(`${label}${stageWhy(alt, av)}`);
+      diag.push(`${label}${alt.status || "失败"}${note}`);
       if (alt.ok && !orderText) orderText = alt.text;
-      if (av !== "unknown") { page = alt; verdict = av; }
+      if (av !== "unknown") { page = alt; verdict = av; verdictSrc = label; }
       else if (alt.blocked) blocked = true;
     }
+    plan.last_diag = "直抓 " + diag.join("·") +
+      (verdictSrc === "聚合站" ? "（聚合站判定，官网被墙时参考）" : "");
     if (verdict === "unknown") {
       plan.last_checked_at = nowSec;
       plan.last_result = "unknown";

@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, altFreshness, stockHit } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -644,7 +644,7 @@ async function main() {
     ok(SETTINGS_HTML.includes("粘贴导入"), "paste import remains alongside file import");
     ok(SETTINGS_HTML.includes("登录账号保持不变"), "import completion message says login unchanged");
     ok(SETTINGS_HTML.includes('var fname="vps-panel-cf-备份-"'), "export filename includes 备份");
-    eq(VERSION, "v20261230.16", "single VERSION constant is v20261230.16");
+    eq(VERSION, "v20261230.17", "single VERSION constant is v20261230.17");
     ok(DASHBOARD_HTML.includes("version-footer") && DASHBOARD_HTML.includes("__VERSION__"), "home footer has version placeholder");
     ok(SETTINGS_HTML.includes("version-footer") && SETTINGS_HTML.includes("__VERSION__"), "settings footer has version placeholder");
     const envVer = makeEnv();
@@ -2395,6 +2395,50 @@ async function main() {
       eq(cfgTna.plans[0].last_error, "", "tna category verdict clears reason");
       ok(AGENT_SH.includes("words[len(words)-n:]"),
         "agent snippet: provider-less phrase candidates for list pages");
+      // Fourth ring: official pages all walled (TNAHosting reality
+      // 2026-12-30), aggregator JSON-LD decides with freshness gate
+      // and per-address diagnostic evidence.
+      eq(cfgTna.plans[0].alt_url, "https://crowsnest.network/plan/tnahosting/ssd-kvm-1gb/",
+        "seed tna aggregator alt_url backfilled");
+      const agg = (date) => '<script type="application/ld+json">{"offers":{"availability":"https://schema.org/InStock"}}</script>'
+        + "<p>TNAHosting SSD KVM 1GB tracked, last checked " + date + ".</p>";
+      eq(stockHit(agg("Dec 29, 2026"), "TNAHosting SSD KVM 1GB"), "命中InStock", "diag hit: JSON-LD");
+      const tnaNow = Math.floor(Date.UTC(2026, 11, 30, 2, 0, 0) / 1000);
+      eq(altFreshness(agg("Dec 29, 2026"), tnaNow).ageDays, 1, "aggregator freshness age");
+      const cfgAlt = normalizeRestock({ seeded: true, enabled: true, interval_min: 20,
+        last_check_at: 0, plans: [{ id: "seed-tna", name: "TNAHosting SSD KVM 1GB",
+          stock_url: "https://tnahosting.net/billing/index.php/store/kvm-ssd/ssd-kvm-1gb",
+          order_url: "https://tnahosting.net/billing/index.php/store/kvm-ssd/ssd-kvm-1gb",
+          enabled: true, status: "in", acked: true }] });
+      await runRestockTick(cfgAlt, tnaNow, { notifyFn: uNotify, probeAvailable: true,
+        fetchFn: async (url) => String(url).includes("crowsnest")
+          ? new Response(agg("Dec 29, 2026")) : new Response("cf", { status: 403 }) });
+      eq(cfgAlt.plans[0].last_result, "in", "aggregator fourth ring verdict when official walled");
+      ok(cfgAlt.plans[0].last_diag.includes("库存页403") && cfgAlt.plans[0].last_diag.includes("聚合站200命中InStock"),
+        "diag: per-address status + hit", cfgAlt.plans[0].last_diag);
+      eq(cfgAlt.probe_tasks.length, 0, "aggregator verdict: no probe task queued");
+      // Stale aggregator data must not decide.
+      const cfgStale = normalizeRestock({ seeded: true, enabled: true, interval_min: 20,
+        last_check_at: 0, plans: [{ id: "seed-tna", name: "TNAHosting SSD KVM 1GB",
+          stock_url: "https://example.com/s", order_url: "https://example.com/o",
+          enabled: true, status: "out" }] });
+      await runRestockTick(cfgStale, tnaNow, { notifyFn: uNotify, probeAvailable: true,
+        fetchFn: async (url) => String(url).includes("crowsnest")
+          ? new Response(agg("Dec 20, 2026")) : new Response("cf", { status: 403 }) });
+      eq(cfgStale.plans[0].last_result, "unknown", "stale aggregator data does not decide");
+      ok(cfgStale.plans[0].last_error.includes("聚合站数据过期"), "stale reason staged", cfgStale.plans[0].last_error);
+      eq(cfgStale.probe_tasks[0].urls.length, 4, "probe task carries four urls incl aggregator");
+      ok(AGENT_SH.includes("[:4]") && AGENT_SH.includes("last checked"),
+        "agent probe: four urls + freshness snippet");
+      // Desktop row layout: long reason wraps in a capped right
+      // column, left text keeps min width, new-stock marker nowrap.
+      ok(DASHBOARD_HTML.includes(".rerr { display: block;") && DASHBOARD_HTML.includes("max-width: 300px")
+        && !DASHBOARD_HTML.includes(".rerr { display: block; font-size: 11px; color: #d98a1f; margin-top: 2px; white-space: nowrap; }"),
+        "reason text wraps capped, not nowrap");
+      ok(DASHBOARD_HTML.includes("@media (min-width: 521px) { .rrow.plan .grow { min-width: 230px; }"),
+        "desktop left column min width");
+      ok(DASHBOARD_HTML.includes(".rnew { display: inline-block; white-space: nowrap;"),
+        "new-stock marker stays one line");
     }
     // Mobile restock button sits just below the domain-reminder line:
     // top:-48px (up 8px from -40), title row reserve unchanged.
