@@ -150,22 +150,34 @@ export function cityZh(cityEn, cityZhRaw) {
   return CITY_ZH[String(cityEn || "").trim().toLowerCase()] || "";
 }
 
+// Reverse of CITY_ZH: hand-typed 伦敦 pairs with London on the pill.
+const CITY_EN = {};
+for (const [en, zh] of Object.entries(CITY_ZH)) if (!CITY_EN[zh]) CITY_EN[zh] = en.replace(/\b\w/g, (c) => c.toUpperCase());
+export function cityEn(cityZhName) {
+  return CITY_EN[cleanGeoText(cityZhName, 32)] || "";
+}
+
 // Effective display values: manual override wins, auto lookup fills the rest.
 export function geoView(srv) {
   const g = (srv && typeof srv.ip_geo === "object" && srv.ip_geo) || {};
   const manualZh = cleanGeoText(srv?.region_zh_manual, 32);
+  const manualEn = cleanGeoText(srv?.region_en_manual, 48);
   // Cached city_zh may be English from an older lookup; re-derive it so
   // e.g. Slough becomes 斯劳 instead of showing English twice.
   const autoZh = cityZh(g.city_en, g.city_zh);
   const autoEn = cleanGeoText(g.city_en, 48);
+  // Region pill is bilingual （伦敦 over London): hand-typed Chinese
+  // shows exactly as typed, paired with its English counterpart when
+  // the city is known （伦敦->London, even if auto/manual English said
+  // Slough, a different place); unknown custom Chinese pairs with the
+  // manual/auto English. Hand-typed English pairs with its Chinese
+  // counterpart. Only one known -> only that one shows.
+  const regionZh = manualZh || (manualEn ? cityZh(manualEn, "") : autoZh);
+  const regionEn = (manualZh && cityEn(manualZh)) || manualEn || autoEn;
   return {
     provider: cleanGeoText(srv?.provider_manual, 32) || normalizeProvider(g.provider, ""),
-    // Hand-typed Chinese region shows exactly as typed and wins alone:
-    // the English region (manual or auto) must not cover/translate it.
-    // English only shows when the Chinese field is left empty (auto
-    // zh+en stacked pill stays for fully automatic regions).
-    region_zh: manualZh || autoZh,
-    region_en: manualZh ? "" : (cleanGeoText(srv?.region_en_manual, 48) || autoEn),
+    region_zh: regionZh,
+    region_en: regionEn,
     provider_auto: normalizeProvider(g.provider, ""),
     region_zh_auto: autoZh,
     region_en_auto: autoEn,

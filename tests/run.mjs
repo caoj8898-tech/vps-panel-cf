@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, normalizeCountryCode, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, restockMessage, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, classifyPasteLine, parsePlanInfo, parseIpInfo, configMissingFromNote, altFreshness, stockHit } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, cityEn, normalizeCountryCode, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, restockMessage, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, classifyPasteLine, parsePlanInfo, parseIpInfo, configMissingFromNote, altFreshness, stockHit } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -1551,7 +1551,7 @@ async function main() {
       ip_geo: { provider: "Oracle", city_zh: "圣何塞", city_en: "San Jose" } });
     eq(gv.provider, "我的服务商", "manual provider wins");
     eq(gv.region_zh, "凤凰城", "manual region zh wins");
-    eq(gv.region_en, "", "manual region zh shows alone, english never covers it");
+    eq(gv.region_en, "Phoenix", "manual chinese city pairs with its english on pill");
     // country alias/case: uk typed for Britain must become gb (flagcdn
     // has no uk.png; it showed a broken "?"), stored uk fixes on view
     eq(normalizeCountryCode("uk"), "gb", "uk alias maps to gb");
@@ -1567,7 +1567,14 @@ async function main() {
     const gvUk = geoView({ region_zh_manual: "伦敦", region_en_manual: "Slough",
       ip_geo: { provider: "Oracle", city_zh: "Slough", city_en: "Slough" } });
     eq(gvUk.region_zh, "伦敦", "hand-typed chinese city shows as typed");
-    eq(gvUk.region_en, "", "manual english does not cover manual chinese");
+    eq(gvUk.region_en, "London", "manual chinese pairs with London, not auto Slough");
+    eq(cityEn("伦敦"), "London", "city en reverse map london");
+    const gvCustom = geoView({ region_zh_manual: "我的城市" });
+    eq(gvCustom.region_zh, "我的城市", "custom chinese region alone");
+    eq(gvCustom.region_en, "", "only one region known shows only one");
+    const gvEnOnly = geoView({ region_en_manual: "Slough" });
+    eq(gvEnOnly.region_zh, "斯劳", "manual english pairs with chinese counterpart");
+    eq(gvEnOnly.region_en, "Slough", "manual english shows as typed");
     const gvAuto = geoView({ ip_geo: { provider: "Oracle", city_zh: "Slough", city_en: "Slough" } });
     eq(gvAuto.region_zh, "斯劳", "cached english city_zh re-derived to chinese");
     eq(gvAuto.region_en, "Slough", "auto english shows when chinese not hand-typed");
@@ -1595,7 +1602,7 @@ async function main() {
     const dd2b = stG2.json.servers.find((x) => x.id === "dd2");
     eq(dd2b.provider, "手动商", "manual provider shown on card");
     eq(dd2b.region_zh, "圣何塞", "manual region shown on card");
-    eq(dd2b.region_en, "", "manual chinese region alone on card");
+    eq(dd2b.region_en, "San Jose", "manual chinese+english bilingual on card");
     await req(envG, "/api/settings/servers/dd2", { method: "PUT", headers: authG, body: { country: "UK" } });
     const stUk = await req(envG, "/api/state", { headers: authG, fetchFn: fetchG });
     eq(stUk.json.servers.find((x) => x.id === "dd2").country, "gb", "saved UK normalized to gb for flag");

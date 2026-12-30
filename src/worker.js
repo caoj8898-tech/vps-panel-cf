@@ -29,7 +29,7 @@ import { fetchAccountUsage, parseUsage, dueUsageSlot } from "./usage.js";
 import { normalizeDomainReminders, domainReminderView, runDomainReminders, nextCycle, reminderStages, isYmd, beijingParts } from "./domain-reminders.js";
 export { normalizeDomainReminders, domainReminderView, runDomainReminders } from "./domain-reminders.js";
 import { geoView, geoNeedsLookup, lookupIpGeo, cleanIp, cleanGeoText, normalizeCountryCode } from "./ip-geo.js";
-export { geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, normalizeCountryCode } from "./ip-geo.js";
+export { geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, cityEn, normalizeCountryCode } from "./ip-geo.js";
 import { normalizeRestock, normalizeRestockPlan, restockView, runRestockTick, fetchStockPage, parsePlanInfo, planInfoFromUrl, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, RESTOCK_MAX_PLANS, RESTOCK_MIN_INTERVAL, RESTOCK_MAX_INTERVAL, RESTOCK_MANUAL_MIN_GAP_SEC } from "./restock.js";
 export { normalizeRestock, restockMessage, runRestockTick, parseStock, parseCoupon, parsePlanInfo, validatePublicUrl, DEFAULT_RESTOCK_PLANS, takeProbeTasks, applyProbeResults, queueProbeTask, queueFetchTask, fetchTaskStage, FETCH_ROTATE_SEC, parsePastedText, classifyPasteLine, parseIpInfo, configMissingFromNote, altFreshness, stockHit } from "./restock.js";
 import { ICON_512_B64, ICON_192_B64, APPLE_TOUCH_ICON_B64, FAVICON_B64 } from "./icons.js";

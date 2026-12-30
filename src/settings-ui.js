@@ -445,8 +445,8 @@ function srvForm(s){
  '<div class="c4 m4"><label>名称（可后期修改，不能和别的机器重名；可留空，只显示服务商）</label><input id="f_name_'+s.id+'" value="'+esc(s.name)+'"></div>'+
  '<div class="c2 m2"><label>国家代码（uk=英国）</label><input id="f_country_'+s.id+'" maxlength="16" value="'+esc(s.country||"")+'"></div>'+
  '<div class="c6 m6"><label>服务商（留空=按 IP 自动查）</label><input id="f_provider_'+s.id+'" placeholder="'+esc(s.provider_auto||"自动查询")+'" value="'+esc(s.provider_manual||"")+'"></div>'+
- '<div class="c6 m3"><label>地区中文（手填优先显示）</label><input id="f_region_zh_'+s.id+'" placeholder="'+esc(s.region_zh_auto||"自动查询")+'" value="'+esc(s.region_zh_manual||"")+'"></div>'+
- '<div class="c6 m3"><label>地区英文（中文空才显示）</label><input id="f_region_en_'+s.id+'" placeholder="'+esc(s.region_en_auto||"自动查询")+'" value="'+esc(s.region_en_manual||"")+'"></div>'+
+ '<div class="c6 m3"><label>地区中文（手填原样显示）</label><input id="f_region_zh_'+s.id+'" placeholder="'+esc(s.region_zh_auto||"自动查询")+'" value="'+esc(s.region_zh_manual||"")+'"></div>'+
+ '<div class="c6 m3"><label>地区英文（与中文并显）</label><input id="f_region_en_'+s.id+'" placeholder="'+esc(s.region_en_auto||"自动查询")+'" value="'+esc(s.region_en_manual||"")+'"></div>'+
  '<div class="srvgroup">流量</div>'+
  '<div class="quotarow"><div class="quotapair">'+
  '<div><label>月流量上限 GB（2TB=2048）</label><input id="f_quota_'+s.id+'" type="number" step="any" value="'+(s.quota_gb||0)+'"></div>'+
