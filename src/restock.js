@@ -749,12 +749,11 @@ export function parsePlanInfo(html, pageUrl = "") {
   // CloudCone writes it "4 TB/月，1 Gb/s" (screenshot 2026-12-30),
   // so Gb/s / Mb/s / Gbit/s count too, normalized to Gbps/Mbps.
   const port = scan.match(/(\d+(?:\.\d+)?)\s*(Gbps|Mbps|Gb\/s|Mb\/s|Gbit\/s|Mbit\/s)\b/i);
-  if (port) bits.push(`${port[1]}${/^(?:g)/i.test(port[2]) ? "Gbps" : "Mbps"}端口`);
-  // IP info belongs in the config string too (Alex 2026-12-30):
-  // how many IPv4 addresses, whether IPv6 exists. Only what the
-  // page actually states — no mention, no entry, never guessed.
-  // Shared by fetch/probe/paste via this one parser.
+  // IP info before port speed: the note input shows only its head
+  // on a phone, and IPv4 at the tail looked missing on device
+  // (Alex 2026-12-30, .34: parsed fine, hidden past the input edge).
   for (const b of parseIpInfo(scan)) bits.push(b);
+  if (port) bits.push(`${port[1]}${/^(?:g)/i.test(port[2]) ? "Gbps" : "Mbps"}端口`);
   const note = bits.join(" · ").slice(0, 200);
   if (!note) missing.push("机房/配置说明");
 
