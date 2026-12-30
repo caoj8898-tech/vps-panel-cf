@@ -28,7 +28,7 @@ import { computeQuota, normalizeQuotaSettings } from "./quota.js";
 import { fetchAccountUsage, parseUsage, dueUsageSlot } from "./usage.js";
 import { normalizeDomainReminders, domainReminderView, runDomainReminders, nextCycle, reminderStages, isYmd, beijingParts } from "./domain-reminders.js";
 export { normalizeDomainReminders, domainReminderView, runDomainReminders } from "./domain-reminders.js";
-import { geoView, geoNeedsLookup, lookupIpGeo, cleanIp, cleanGeoText, normalizeCountryCode } from "./ip-geo.js";
+import { geoView, geoNeedsLookup, lookupIpGeo, cleanIp, cleanGeoText, normalizeCountryCode, cityEn, cityZh } from "./ip-geo.js";
 export { geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, cityEn, normalizeCountryCode } from "./ip-geo.js";
 import { normalizeRestock, normalizeRestockPlan, restockView, runRestockTick, fetchStockPage, parsePlanInfo, planInfoFromUrl, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, RESTOCK_MAX_PLANS, RESTOCK_MIN_INTERVAL, RESTOCK_MAX_INTERVAL, RESTOCK_MANUAL_MIN_GAP_SEC } from "./restock.js";
 export { normalizeRestock, restockMessage, runRestockTick, parseStock, parseCoupon, parsePlanInfo, validatePublicUrl, DEFAULT_RESTOCK_PLANS, takeProbeTasks, applyProbeResults, queueProbeTask, queueFetchTask, fetchTaskStage, FETCH_ROTATE_SEC, parsePastedText, classifyPasteLine, parseIpInfo, configMissingFromNote, altFreshness, stockHit } from "./restock.js";
@@ -1400,6 +1400,16 @@ function normalizeServerInput(body, existing = {}) {
   if (body.provider_manual !== undefined) srv.provider_manual = cleanGeoText(body.provider_manual, 32);
   if (body.region_zh_manual !== undefined) srv.region_zh_manual = cleanGeoText(body.region_zh_manual, 32);
   if (body.region_en_manual !== undefined) srv.region_en_manual = cleanGeoText(body.region_en_manual, 48);
+  // Hand-typed known Chinese city pairs with its English on save too:
+  // a stale English left in the field (auto Slough) must not block
+  // 伦敦 -> London, in storage or on the card. An English that already
+  // matches the Chinese city is kept as typed.
+  if (body.region_zh_manual !== undefined || body.region_en_manual !== undefined) {
+    const paired = cityEn(srv.region_zh_manual);
+    if (paired && cityZh(srv.region_en_manual, "") !== cleanGeoText(srv.region_zh_manual, 32).replace(/(市|地区|区)$/, "")) {
+      srv.region_en_manual = paired;
+    }
+  }
   if (body.flag !== undefined) srv.flag = String(body.flag || "").replace(/[<>&"'`]/g, "").slice(0, 16);
   if (body.tags !== undefined) srv.tags = Array.isArray(body.tags) ? body.tags.map(String).slice(0, 10) : [];
   if (body.quota_gb !== undefined) srv.quota_gb = Math.max(0, num(body.quota_gb));

@@ -1569,6 +1569,9 @@ async function main() {
     eq(gvUk.region_zh, "伦敦", "hand-typed chinese city shows as typed");
     eq(gvUk.region_en, "London", "manual chinese pairs with London, not auto Slough");
     eq(cityEn("伦敦"), "London", "city en reverse map london");
+    eq(cityEn("伦敦市"), "London", "hand-typed london with city suffix pairs");
+    eq(cityEn("英国伦敦"), "London", "hand-typed prefixed london pairs");
+    eq(geoView({ region_zh_manual: "伦敦市", region_en_manual: "Slough" }).region_en, "London", "stale Slough does not block London pairing");
     const gvCustom = geoView({ region_zh_manual: "我的城市" });
     eq(gvCustom.region_zh, "我的城市", "custom chinese region alone");
     eq(gvCustom.region_en, "", "only one region known shows only one");
@@ -1608,6 +1611,15 @@ async function main() {
     eq(stUk.json.servers.find((x) => x.id === "dd2").country, "gb", "saved UK normalized to gb for flag");
     const setUk = await req(envG, "/api/settings", { headers: authG, fetchFn: fetchG });
     eq(setUk.json.servers.find((x) => x.id === "dd2").country, "gb", "settings country shows normalized gb");
+    // Alex real device: region zh typed 伦敦 while English field still
+    // held auto Slough -> save pairs London, card shows 伦敦/London
+    await req(envG, "/api/settings/servers/dd2", { method: "PUT", headers: authG,
+      body: { region_zh_manual: "伦敦", region_en_manual: "Slough" } });
+    const setLon = await req(envG, "/api/settings", { headers: authG, fetchFn: fetchG });
+    eq(setLon.json.servers.find((x) => x.id === "dd2").region_en_manual, "London", "save pairs london over stale slough");
+    const stLon = await req(envG, "/api/state", { headers: authG, fetchFn: fetchG });
+    eq(stLon.json.servers.find((x) => x.id === "dd2").region_zh, "伦敦", "card region zh london");
+    eq(stLon.json.servers.find((x) => x.id === "dd2").region_en, "London", "card region en london shown");
     await req(envG, "/api/settings/servers/dd2", { method: "PUT", headers: authG,
       body: { provider_manual: "", region_zh_manual: "", region_en_manual: "" } });
     const stG3 = await req(envG, "/api/state", { headers: authG, fetchFn: fetchG });

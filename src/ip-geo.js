@@ -154,7 +154,16 @@ export function cityZh(cityEn, cityZhRaw) {
 const CITY_EN = {};
 for (const [en, zh] of Object.entries(CITY_ZH)) if (!CITY_EN[zh]) CITY_EN[zh] = en.replace(/\b\w/g, (c) => c.toUpperCase());
 export function cityEn(cityZhName) {
-  return CITY_EN[cleanGeoText(cityZhName, 32)] || "";
+  const zh = cleanGeoText(cityZhName, 32);
+  if (CITY_EN[zh]) return CITY_EN[zh];
+  // 伦敦市 / 英国伦敦 typed by hand must still pair with London.
+  const bare = zh.replace(/(市|地区|区)$/, "");
+  if (CITY_EN[bare]) return CITY_EN[bare];
+  let best = "";
+  for (const name of Object.keys(CITY_EN)) {
+    if (name.length >= 2 && zh.includes(name) && name.length > best.length) best = name;
+  }
+  return best ? CITY_EN[best] : "";
 }
 
 // Effective display values: manual override wins, auto lookup fills the rest.
