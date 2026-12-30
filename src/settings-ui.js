@@ -161,8 +161,8 @@ button:disabled{background:#e9e9ea;color:#a7b0ba;cursor:not-allowed}
 <div class="card"><h2>服务器</h2><div id="servers">加载中…</div>
 <details class="srv"><summary>新建服务器（建档）</summary>
 <div class="grid">
-<div><label>ID（英文/数字/-/_，建好不能改）</label><input id="n_id" placeholder="oracle"></div>
-<div><label>名称</label><input id="n_name" placeholder="甲骨文-圣何塞"></div>
+<div><label>ID（英文/数字/-/_，建好不能改；同账号多台填同一个 ID，靠名称区分）</label><input id="n_id" placeholder="Oracle"></div>
+<div><label>名称（同 ID 多台靠名称区分，如圣何塞01、圣何塞02）</label><input id="n_name" placeholder="圣何塞02"></div>
 <div><label>国家代码（两位，如 us）</label><input id="n_country" maxlength="2"></div>
 <div><label>月流量上限 GB（商家口径，2TB 填 2048，10TB 填 10240，0=不限）</label><input id="n_quota" type="number" step="any" value="0"></div>
 <div><label>计费方式</label><select id="n_mode"><option value="tx">仅出站 (Tx)</option><option value="rx">仅入站 (Rx)</option><option value="both">双向</option><option value="max">双向取大</option></select></div>
@@ -362,7 +362,7 @@ function clearDatePick(){
 }
 function srvDisplayName(s){var n=String((s&&s.name)||"").trim(),pr=String((s&&s.provider)||"").trim();if(!n)return pr||String((s&&s.id)||"");return pr&&n.toLowerCase().indexOf(pr.toLowerCase())<0?pr+" "+n:n;}
 function srvDisplayHtml(s){var n=String((s&&s.name)||"").trim(),pr=String((s&&s.provider)||"").trim();if(!n)return pr?'<span style="color:'+(pr==="Oracle"?"#c74634":"inherit")+'">'+esc(pr)+"</span>":esc((s&&s.id)||"");return pr&&n.toLowerCase().indexOf(pr.toLowerCase())<0?'<span style="color:'+(pr==="Oracle"?"#c74634":"inherit")+'">'+esc(pr)+"</span> "+esc(n):esc(n);}
-function srvIdSuffix(s){return String((s&&s.name)||"").trim()?"（"+esc((s&&s.id)||"")+"）":"";}
+function srvIdSuffix(s){return String((s&&s.name)||"").trim()?"（"+esc((s&&(s.account_id||s.id))||"")+"）":"";}
 async function api(path,opt){var r=await fetch(path,opt||{});var d=await r.json().catch(function(){return{};});if(!r.ok)throw new Error(d.error||("请求失败 "+r.status));return d;}
 function post(path,body){return api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});}
 function sw(id,on,extra){return '<span class="swstate" id="st_'+id+'">'+(on?"开启":"关闭")+'</span><label class="switch"><input type="checkbox" id="'+id+'"'+(on?" checked":"")+' onchange="document.getElementById(\\'st_'+id+'\\').textContent=this.checked?\\'开启\\':\\'关闭\\';'+(extra||"")+'"><span class="track"></span><span class="knob"></span></label>';}
@@ -450,7 +450,7 @@ function srvForm(s){
  '<div class="quotarow"><div class="quotapair">'+
  '<div><label>月流量上限 GB（2TB=2048）</label><input id="f_quota_'+s.id+'" type="number" step="any" value="'+(s.quota_gb||0)+'"></div>'+
  '<div><label>官方已用校准 GB（留空不改）</label><input id="f_cal_'+s.id+'" type="number" step="any" min="0" value="" placeholder="如 258.50"></div>'+
- '</div><small class="quotahint">面板当前 '+(s.monthly_used_gb==null?"—":Number(s.monthly_used_gb).toFixed(2))+' GB · 填商家页面当前已用，保存后首页月流量对齐官方值，之后继续累计；填 0 清除校准。平时这栏留空。</small></div>'+
+ '</div><small class="quotahint">面板当前本机 '+(s.monthly_used_gb==null?"—":Number(s.monthly_used_gb).toFixed(2))+' GB'+(s.account_count>1?' · 同账号 '+s.account_count+' 台共用额度，合计 '+Number(s.account_used_gb||0).toFixed(2)+' GB，上限填账号总量（如甲骨文 10240）不是每台一份':'')+' · 填商家页面当前已用，保存后首页月流量对齐官方值，之后继续累计；填 0 清除校准。平时这栏留空。</small></div>'+
  '<div class="c4 m2"><label>计费方式</label><select id="f_mode_'+s.id+'">'+["tx","rx","both","max"].map(function(m){return '<option value="'+m+'"'+(s.net_mode===m?" selected":"")+">"+({tx:"仅出站 (Tx)",rx:"仅入站 (Rx)",both:"双向",max:"双向取大"})[m]+"</option>";}).join("")+'</select></div>'+
  '<div class="c4 m2"><label>每月重置日（1-28）</label><input id="f_reset_'+s.id+'" type="number" min="1" max="28" value="'+(s.reset_day||1)+'"></div>'+
  '<div class="c4 m2"><label>重置时区</label><select id="f_tz_'+s.id+'"><option value="local"'+(s.period_tz!=="utc"?" selected":"")+'>北京时间</option><option value="utc"'+(s.period_tz==="utc"?" selected":"")+'>UTC</option></select></div>'+
@@ -478,7 +478,7 @@ function srvForm(s){
 function renderServers(){document.getElementById("servers").innerHTML=(DATA.servers||[]).map(srvForm).join("")||"<small>还没有服务器，先在下面新建。</small>";}
 function v(id){return document.getElementById(id).value;}
 function c(id){return document.getElementById(id).checked;}
-async function createServer(){try{var d=await post("/api/settings/servers",{id:v("n_id").trim(),name:v("n_name").trim(),country:v("n_country").trim(),quota_gb:Number(v("n_quota")||0),net_mode:v("n_mode"),reset_day:Number(v("n_reset")||1),period_tz:v("n_tz"),expire_date:v("n_expire")});msg("已建档 "+d.server.id+"，复制下面安装命令去新机器运行");await load();showInstall(d.server.id,d.server.name);}catch(e){msg(e.message,1);}}
+async function createServer(){try{var d=await post("/api/settings/servers",{id:v("n_id").trim(),name:v("n_name").trim(),country:v("n_country").trim(),quota_gb:Number(v("n_quota")||0),net_mode:v("n_mode"),reset_day:Number(v("n_reset")||1),period_tz:v("n_tz"),expire_date:v("n_expire")});msg("已建档 "+(d.server.account_id||d.server.id)+(d.server.name?" · "+d.server.name:"")+(d.account_count>1?"（同账号第 "+d.account_count+" 台，流量共用额度）":"")+"，复制下面安装命令去新机器运行");await load();showInstall(d.server.id,d.server.name);}catch(e){msg(e.message,1);}}
 async function toggleAlive(id,input){input.disabled=true;try{await api("/api/settings/servers/"+encodeURIComponent(id),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({show_alive:input.checked})});var f=(DATA.servers||[]).filter(function(x){return x.id===id;})[0];if(f)f.show_alive=input.checked;msg((input.checked?"已开启":"已关闭")+"存活/在线天数显示");}catch(e){input.checked=!input.checked;document.getElementById("st_f_alive_"+id).textContent=input.checked?"开启":"关闭";msg(e.message,1);}input.disabled=false;}
 async function toggleServerFlag(id,field,input){input.disabled=true;try{var body={};body[field]=input.checked;await api("/api/settings/servers/"+encodeURIComponent(id),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});var f=(DATA.servers||[]).filter(function(x){return x.id===id;})[0];if(f){if(field==="throttle_enabled")f.throttle=Object.assign({},f.throttle,{enabled:input.checked});else f.cutoff=Object.assign({},f.cutoff,{enabled:input.checked});}msg((field==="throttle_enabled"?"自动限速":"保底断流")+(input.checked?"已开启":"已关闭"));}catch(e){input.checked=!input.checked;var st=document.getElementById("st_"+input.id);if(st)st.textContent=input.checked?"开启":"关闭";msg(e.message,1);}input.disabled=false;}
 async function toggleAlerts(input){document.getElementById("st_a_enabled").textContent=input.checked?"开启":"关闭";input.disabled=true;try{await post("/api/settings/alerts",{enabled:input.checked});if(DATA&&DATA.alerts)DATA.alerts.enabled=input.checked;msg(input.checked?"告警已开启":"告警已关闭");}catch(e){input.checked=!input.checked;document.getElementById("st_a_enabled").textContent=input.checked?"开启":"关闭";msg(e.message,1);}input.disabled=false;}

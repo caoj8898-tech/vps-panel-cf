@@ -140,8 +140,24 @@ async function main() {
     oracleToken = c1.json.server.token;
     eq(c1.json.server.period_tz, "utc", "oracle defaults period_tz utc");
     eq(c1.json.server.show_alive, true, "oracle defaults show_alive on");
-    const dup = await req(env, "/api/settings/servers", { method: "POST", headers: AUTH, body: { id: "oracle", name: "dup" } });
-    eq(dup.status, 409, "duplicate server ID rejected exact match");
+    // Same account ID again = second machine on that account (Alex 2026-12-31):
+    // displayed ID stays "oracle", name tells machines apart, quota inherited.
+    const dup = await req(env, "/api/settings/servers", { method: "POST", headers: AUTH, body: { id: "oracle", name: "圣何塞02" } });
+    eq(dup.status, 200, "same account ID creates second machine");
+    eq(dup.json.server.account_id, "oracle", "second machine keeps account ID oracle");
+    ok(dup.json.server.id !== "oracle", "second machine internal key differs (hidden)");
+    eq(dup.json.account_count, 2, "account_count reports 2 machines");
+    eq(dup.json.server.quota_gb, 10000, "second machine inherits shared account quota pool");
+    const dupName = await req(env, "/api/settings/servers", { method: "POST", headers: AUTH, body: { id: "Oracle", name: "圣何塞02" } });
+    eq(dupName.json.server.name, "圣何塞03", "duplicate machine name auto-increments");
+    eq(dupName.json.server.account_id, "oracle", "account ID case-insensitive, keeps first spelling");
+    const stAcct = await req(env, "/api/state", { headers: AUTH });
+    const acctViews = stAcct.json.servers.filter((x) => x.account_id === "oracle");
+    eq(acctViews.length, 3, "state lists all machines of the account");
+    ok(acctViews.every((x) => x.monthly.account_count === 3), "shared quota pool count on every card");
+    ok(acctViews.every((x) => x.monthly.account_quota === 10000 * 1024 ** 3), "shared pool quota is account total, not per machine");
+    await req(env, "/api/settings/servers/" + dup.json.server.id, { method: "DELETE", headers: AUTH });
+    await req(env, "/api/settings/servers/" + dupName.json.server.id, { method: "DELETE", headers: AUTH });
     const c2 = await req(env, "/api/settings/servers", { method: "POST", headers: AUTH, body: { id: "dd", name: "DediRock", quota_gb: 2000, reset_day: 27 } });
     ddToken = c2.json.server.token;
     const badId = await req(env, "/api/settings/servers", { method: "POST", headers: AUTH, body: { id: "中文 id", name: "x" } });
@@ -556,11 +572,10 @@ async function main() {
       req(env10, "/api/settings/servers", { method: "POST", headers: auth10, body: { id: "race", name: "A" } }),
       req(env10, "/api/settings/servers", { method: "POST", headers: auth10, body: { id: "race", name: "B" } }),
     ]);
-    eq([rA.status, rB.status].sort().join(","), "200,409", "concurrent duplicate create: one wins one 409");
+    eq([rA.status, rB.status].sort().join(","), "200,200", "concurrent same-ID create: two machines on one account");
     const raceList = await req(env10, "/api/settings", { headers: auth10 });
-    eq(raceList.json.servers.filter((x) => x.id === "race").length, 1, "race leaves exactly one archive");
-    const winner = (rA.status === 200 ? rA : rB).json.server;
-    eq(raceList.json.servers[0].token, winner.token, "race winner token not overwritten");
+    eq(raceList.json.servers.filter((x) => (x.account_id || x.id) === "race").length, 2, "race leaves two archives, same account ID");
+    ok(raceList.json.servers[0].token !== raceList.json.servers[1].token, "each machine keeps its own token");
   }
   // --- chunked >1MB import: existing login preserved, session stays valid ---
   {

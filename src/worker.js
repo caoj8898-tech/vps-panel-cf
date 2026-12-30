@@ -268,6 +268,34 @@ export function serverType(srv) {
   return isOracleServer(srv) ? "oracle" : "vps";
 }
 export function isOracleType(srv) { return serverType(srv) === "oracle"; }
+// Same account, several machines (Alex 2026-12-31): the ID typed at create
+// time is the ACCOUNT id and stays identical for every machine on that
+// account (e.g. Oracle x N); machines are told apart by name. Internally
+// each archive still needs its own key for history/monthly/bindings, so
+// later machines get a hidden internal id (Oracle-2, ...) that is never
+// shown as the server ID. Monthly quota is shared per account: usage of
+// all machines on the account sums against one pool (the largest quota
+// set on any of them, e.g. Oracle 10240 total, not per machine).
+export function accountIdOf(srv) { return String(srv?.account_id || srv?.id || ""); }
+export function uniqueInternalId(base, servers) {
+  const taken = new Set((servers || []).map((x) => String(x.id).toLowerCase()));
+  if (!taken.has(base.toLowerCase())) return base;
+  for (let n = 2; ; n++) { const c = `${base}-${n}`; if (!taken.has(c.toLowerCase())) return c; }
+}
+export function uniqueMachineName(name, servers) {
+  const taken = new Set((servers || []).map((x) => String(x.name || "").trim()).filter(Boolean));
+  let nm = String(name || "").trim();
+  if (!nm || !taken.has(nm)) return nm;
+  const m = nm.match(/^(.*?)(\d+)$/);
+  if (m) {
+    let n = parseInt(m[2], 10);
+    do { n++; nm = m[1] + String(n).padStart(m[2].length, "0"); } while (taken.has(nm));
+    return nm;
+  }
+  let n = 2;
+  while (taken.has(nm + String(n).padStart(2, "0"))) n++;
+  return nm + String(n).padStart(2, "0");
+}
 // Cumulative online seconds within the current reset cycle, recorded by the
 // panel in the state payload (_online_sec/_online_period). Offline gaps do
 // not add, reboot/reinstall do not reset (same archive), a new cycle does.
@@ -786,7 +814,7 @@ export function serverView(srv, st, monthly, sla, nowSec, idx, latestSha = "") {
   const quota = quotaBytes(srv);
   const daysLeft = Math.max(0, Math.floor((nextResetTs(srv, nowSec) - nowSec) / 86400));
   return {
-    id: srv.id, name: String(srv.name || "").trim(), display_name: serverDisplayName(srv), color: SERVER_COLORS[idx % SERVER_COLORS.length],
+    id: srv.id, account_id: accountIdOf(srv), name: String(srv.name || "").trim(), display_name: serverDisplayName(srv), color: SERVER_COLORS[idx % SERVER_COLORS.length],
     flag: srv.flag || "", country: srv.country || "", tags: srv.tags || [],
     ...geoView(srv),
     online: !!(lastTs && nowSec - lastTs <= 150), last_ts: lastTs,
@@ -881,6 +909,20 @@ async function statePayload(db, settings, nowSec, fetchFn = fetch) {
       : slaFromMask(legacy[srv.id]?.mask || 0n, Math.floor(nowSec / 1800), legacy[srv.id]?.first || 0, nowSec, !!st?.last_ts);
     return serverView(srv, st, monthly, sla, nowSec, i, latestSha);
   });
+  // Shared account quota: pool usage/quota across machines of one account.
+  const acctGroups = {};
+  for (const v of views) (acctGroups[v.account_id.toLowerCase()] ||= []).push(v);
+  for (const g of Object.values(acctGroups)) {
+    if (g.length < 2) continue;
+    const totalUsed = g.reduce((a, v) => a + num(v.monthly.used), 0);
+    const poolQuota = Math.max(...g.map((v) => num(v.monthly.quota)));
+    for (const v of g) {
+      v.monthly.account_count = g.length;
+      v.monthly.account_used = totalUsed;
+      v.monthly.account_quota = poolQuota;
+      v.monthly.account_pct = poolQuota > 0 ? totalUsed / poolQuota * 100 : 0;
+    }
+  }
   if (monitor.paused) for (const v of views) { v.online = false; v.paused = true; }
   const events = ((await db.prepare("SELECT ts, server_id, kind, text FROM events ORDER BY ts DESC, id DESC LIMIT 30").all()).results || []);
   const pairing = monitor.paused ? [] : ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts LIMIT 50").all()).results || []);
@@ -1418,25 +1460,29 @@ function normalizeServerInput(body, existing = {}) {
   return srv;
 }
 async function createServer(db, body) {
-  const id = String(body.id || "").trim();
-  if (!/^[A-Za-z0-9\-_]+$/.test(id)) {
+  const accountId = String(body.id || "").trim();
+  if (!/^[A-Za-z0-9\-_]+$/.test(accountId)) {
     return { error: "服务器 ID 只能用英文字母、数字、- 和 _（不能有空格或中文），如 oracle、dedirock-la", status: 400 };
   }
   const servers = await getServers(db);
-  if (servers.some((s) => s.id === id)) {
-    return { error: `服务器 ID「${id}」已经存在，不能重复建档（原档案和 Token 不受影响）`, status: 409 };
-  }
+  // Same account ID again = another machine on that account, not an error.
+  const siblings = servers.filter((x) => accountIdOf(x).toLowerCase() === accountId.toLowerCase());
+  const id = uniqueInternalId(accountId, servers);
+  let name = uniqueMachineName(String(body.name ?? "").trim(), servers);
+  if (!name && siblings.length) name = uniqueMachineName(`${accountId} ${String(siblings.length + 1).padStart(2, "0")}`, servers);
   let srv = {
-    id, name: String(body.name ?? "").trim(), token: String(body.token || "") || randToken(),
+    id, account_id: siblings.length ? accountIdOf(siblings[0]) : accountId,
+    name, token: String(body.token || "") || randToken(),
     flag: "", country: "", tags: [], quota_gb: 0, quota_unit: "gib", reset_day: 1, net_mode: "tx",
     expire_date: "", last_ip: "",
-    period_tz: isOracleServer({ id, name: body.name }) ? "utc" : "local",
+    period_tz: isOracleServer({ id: accountId, name }) ? "utc" : "local",
     show_alive: true, show_alive_set: true, created_manual: "",
     server_type: ["oracle", "vps"].includes(body.server_type) ? body.server_type : "auto",
     throttle: { enabled: false, pct: 80, mbps: 5 }, cutoff: { enabled: false, pct: 95 },
   };
   srv = normalizeServerInput(body, srv);
-  srv.id = id;
+  srv.id = id; srv.account_id = siblings.length ? accountIdOf(siblings[0]) : accountId; srv.name = name;
+  if (!num(srv.quota_gb) && siblings.length) srv.quota_gb = Math.max(...siblings.map((x) => quotaBytes(x))) / GIB;
   if (!srv.token) srv.token = randToken();
   const sortRow = await db.prepare("SELECT COALESCE(MAX(sort), -1) AS m FROM servers").first();
   const sort = num(sortRow?.m, -1) + 1;
@@ -1447,11 +1493,11 @@ async function createServer(db, body) {
       .bind(srv.id, sort, JSON.stringify(srv), String(srv.token || "")).run();
   } catch (e) {
     if (/unique|constraint|primary/i.test(String(e?.message || e))) {
-      return { error: `服务器 ID「${id}」已经存在，不能重复建档（原档案和 Token 不受影响）`, status: 409 };
+      return { error: "建档冲突，请再点一次新建服务器", status: 409 };
     }
     throw e;
   }
-  return { server: srv };
+  return { server: srv, account_count: siblings.length + 1 };
 }
 
 // ---------- export / import ----------
@@ -1582,6 +1628,7 @@ export async function importData(db, data, nowSec) {
       };
       srv = normalizeServerInput(raw, srv);
       srv.id = id;
+      if (idOk(raw.account_id)) srv.account_id = String(raw.account_id);
       if (raw.period_tz === undefined && isOracleServer(srv)) srv.period_tz = "utc";
       if (raw.show_alive === undefined && isOracleServer(srv)) srv.show_alive = true; srv.show_alive_set = true;
       if (raw.created !== undefined) srv.created = cleanCreated(raw.created, nowSec) || "";
@@ -1899,16 +1946,23 @@ export async function runCron(env, nowSec = Math.floor(Date.now() / 1000), fetch
     const offlineSec = num(alerts.offline_minutes, 5) * 60;
     for (const srv of servers) {
       const name = serverDisplayName(srv);
-      const quota = quotaBytes(srv);
-      if (quota > 0) {
+      const siblings = servers.filter((x) => accountIdOf(x).toLowerCase() === accountIdOf(srv).toLowerCase());
+      const quota = Math.max(...siblings.map((x) => quotaBytes(x)));
+      // Shared account pool is evaluated once, on the first machine.
+      if (quota > 0 && siblings[0].id === srv.id) {
         const pkey = periodKey(srv, nowSec);
-        const m = cronMonthly[`${srv.id}|${pkey}`] || { rx: 0, tx: 0 };
-        const used = monthlyUsed(srv, pkey, m.rx, m.tx);
+        const used = siblings.reduce((a, x) => {
+          const m = cronMonthly[`${x.id}|${periodKey(x, nowSec)}`] || { rx: 0, tx: 0 };
+          return a + monthlyUsed(x, periodKey(x, nowSec), m.rx, m.tx);
+        }, 0);
         const pct = used / quota * 100;
         for (const th of thresholds) {
           if (pct >= num(th)) {
-            await alertOnce(`traffic:${srv.id}:${pkey}:${th}`, srv.id, "traffic",
-              `⚠️ 流量告警：${name} 本周期已用 ${pct.toFixed(1)}%（${fmtTrafficGb(used)} / ${fmtTrafficGb(quota)}），达到 ${th}% 阈值`);
+            const shared = siblings.length > 1;
+            await alertOnce(shared ? `traffic:account:${accountIdOf(srv).toLowerCase()}:${pkey}:${th}` : `traffic:${srv.id}:${pkey}:${th}`, srv.id, "traffic",
+              shared
+                ? `⚠️ 流量告警：账号 ${accountIdOf(srv)}（${siblings.length} 台共用）本周期已用 ${pct.toFixed(1)}%（${fmtTrafficGb(used)} / ${fmtTrafficGb(quota)}），达到 ${th}% 阈值`
+                : `⚠️ 流量告警：${name} 本周期已用 ${pct.toFixed(1)}%（${fmtTrafficGb(used)} / ${fmtTrafficGb(quota)}），达到 ${th}% 阈值`);
           }
         }
       }
@@ -2275,12 +2329,22 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
           const m = monthly[`${r.server_id}|${po._pend_period}`] ||= { rx: 0, tx: 0 };
           m.rx += num(po._pend_rx); m.tx += num(po._pend_tx);
         }
-        return list.map((srv) => {
+        const ownGb = {};
+        for (const srv of list) {
           const pkey = periodKey(srv, nowSec);
           const m = monthly[`${srv.id}|${pkey}`] || { rx: 0, tx: 0 };
-          const usedGb = Math.round(monthlyUsed(srv, pkey, m.rx, m.tx) / GIB * 100) / 100;
-          return { ...srv, ...geoView(srv), show_alive: showDays(srv), monthly_used_gb: usedGb };
-        });
+          ownGb[srv.id] = Math.round(monthlyUsed(srv, pkey, m.rx, m.tx) / GIB * 100) / 100;
+        }
+        const acctCount = {}, acctGb = {};
+        for (const srv of list) {
+          const k = accountIdOf(srv).toLowerCase();
+          acctCount[k] = (acctCount[k] || 0) + 1;
+          acctGb[k] = Math.round(((acctGb[k] || 0) + ownGb[srv.id]) * 100) / 100;
+        }
+        return list.map((srv) => ({ ...srv, ...geoView(srv), show_alive: showDays(srv),
+          account_id: accountIdOf(srv), monthly_used_gb: ownGb[srv.id],
+          account_count: acctCount[accountIdOf(srv).toLowerCase()] || 1,
+          account_used_gb: acctGb[accountIdOf(srv).toLowerCase()] || ownGb[srv.id] }));
       })(),
       pairing: await (async () => { await prunePairing(db, nowSec); return ((await db.prepare("SELECT agent_id, hostname, ip, first_ts, last_ts FROM pairing ORDER BY first_ts").all()).results || []); })(),
     });
@@ -2326,7 +2390,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     const { data, error } = await readJson(req);
     if (error) return json({ error: "请求格式不对" }, error);
     const r = await createServer(db, data);
-    return r.error ? json({ error: r.error }, r.status) : json({ ok: true, server: r.server });
+    return r.error ? json({ error: r.error }, r.status) : json({ ok: true, server: r.server, account_count: r.account_count || 1 });
   }
   const srvMatch = path.match(/^\/api\/settings\/servers\/([^/]+)$/);
   if (srvMatch && (method === "PUT" || method === "DELETE")) {
@@ -2348,7 +2412,8 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     const { data, error } = await readJson(req);
     if (error) return json({ error: "请求格式不对" }, error);
     let updated = normalizeServerInput(data, srv);
-    updated.id = id; // ID cannot be renamed (history/monthly key on it)
+    updated.id = id; // internal key cannot be renamed (history/monthly key on it)
+    if (srv.account_id) updated.account_id = srv.account_id;
     // Official used-traffic calibration (settings field beside the quota,
     // empty = no change, 0 = clear). Aligns this period's monthly used to
     // the provider number; accumulation continues from there.
