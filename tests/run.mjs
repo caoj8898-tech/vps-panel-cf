@@ -156,6 +156,19 @@ async function main() {
     eq(acctViews.length, 3, "state lists all machines of the account");
     ok(acctViews.every((x) => x.monthly.account_count === 3), "shared quota pool count on every card");
     ok(acctViews.every((x) => x.monthly.account_quota === 10000 * 1024 ** 3), "shared pool quota is account total, not per machine");
+    // ID/name editable later (Alex 2026-12-31): rename shown ID + name,
+    // internal key/archive unchanged; duplicate name and bad ID rejected.
+    const ren = await req(env, "/api/settings/servers/" + dup.json.server.id, { method: "PUT", headers: AUTH, body: { account_id: "oracle2", name: "大阪01" } });
+    eq(ren.status, 200, "rename ID and name later");
+    eq(ren.json.server.account_id, "oracle2", "shown ID renamed");
+    eq(ren.json.server.id, dup.json.server.id, "internal archive key unchanged on rename");
+    eq(ren.json.server.name, "大阪01", "name renamed");
+    const renBack = await req(env, "/api/settings/servers/" + dup.json.server.id, { method: "PUT", headers: AUTH, body: { account_id: "ORACLE", name: "圣何塞02" } });
+    eq(renBack.json.server.account_id, "oracle", "rename into existing account joins it (first spelling)");
+    const dupRen = await req(env, "/api/settings/servers/" + dup.json.server.id, { method: "PUT", headers: AUTH, body: { name: "圣何塞03" } });
+    eq(dupRen.status, 409, "rename to another machine name rejected");
+    const badRen = await req(env, "/api/settings/servers/" + dup.json.server.id, { method: "PUT", headers: AUTH, body: { account_id: "中文 id" } });
+    eq(badRen.status, 400, "rename to invalid ID rejected");
     await req(env, "/api/settings/servers/" + dup.json.server.id, { method: "DELETE", headers: AUTH });
     await req(env, "/api/settings/servers/" + dupName.json.server.id, { method: "DELETE", headers: AUTH });
     const c2 = await req(env, "/api/settings/servers", { method: "POST", headers: AUTH, body: { id: "dd", name: "DediRock", quota_gb: 2000, reset_day: 27 } });
@@ -1685,7 +1698,7 @@ async function main() {
        SETTINGS_HTML.includes('class="c4 m2"><label>限速触发') &&
        SETTINGS_HTML.includes('class="srvbtns"'),
        "phone grouped layout: compact side-by-side fields and one button row");
-    ok(SETTINGS_HTML.indexOf("基本信息") < SETTINGS_HTML.indexOf("名称（可留空") &&
+    ok(SETTINGS_HTML.indexOf("基本信息") < SETTINGS_HTML.indexOf("ID（可后期修改") < SETTINGS_HTML.indexOf("名称（可后期修改") && SETTINGS_HTML.indexOf("基本信息") < SETTINGS_HTML.indexOf("ID（可后期修改") &&
        SETTINGS_HTML.indexOf("srvgroup\">流量") < SETTINGS_HTML.indexOf("月流量上限 GB（2TB=2048）") &&
        SETTINGS_HTML.indexOf("日期与类型") < SETTINGS_HTML.indexOf("到期日（清空=无限期）") &&
        SETTINGS_HTML.indexOf("限速与断流") < SETTINGS_HTML.indexOf("限速触发 %") &&

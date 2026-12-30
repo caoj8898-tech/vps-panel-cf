@@ -2412,8 +2412,26 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     const { data, error } = await readJson(req);
     if (error) return json({ error: "请求格式不对" }, error);
     let updated = normalizeServerInput(data, srv);
-    updated.id = id; // internal key cannot be renamed (history/monthly key on it)
-    if (srv.account_id) updated.account_id = srv.account_id;
+    updated.id = id; // internal key stays (history/monthly/bindings key on it)
+    // ID and name are editable after creation (Alex 2026-12-31). The shown
+    // ID is account_id; renaming it only changes that field, so the archive,
+    // history, monthly traffic and agent binding are untouched. Renaming to
+    // an existing account ID moves this machine into that account (shared
+    // quota pool); other machines of the old account keep their ID.
+    const rawNewId = data.account_id !== undefined ? data.account_id : data.id;
+    if (rawNewId !== undefined) {
+      const newId = String(rawNewId || "").trim();
+      if (!/^[A-Za-z0-9\-_]+$/.test(newId)) {
+        return json({ error: "服务器 ID 只能用英文字母、数字、- 和 _（不能有空格或中文），如 Oracle、dedirock-la" }, 400);
+      }
+      const target = servers.find((x) => x.id !== id && accountIdOf(x).toLowerCase() === newId.toLowerCase());
+      updated.account_id = target ? accountIdOf(target) : newId;
+    } else if (srv.account_id) updated.account_id = srv.account_id;
+    // Machine names tell same-account machines apart: no duplicates.
+    const newName = String(updated.name || "").trim();
+    if (newName && servers.some((x) => x.id !== id && String(x.name || "").trim() === newName)) {
+      return json({ error: `名称「${newName}」已被另一台服务器使用，换一个名称（如圣何塞02）` }, 409);
+    }
     // Official used-traffic calibration (settings field beside the quota,
     // empty = no change, 0 = clear). Aligns this period's monthly used to
     // the provider number; accumulation continues from there.
