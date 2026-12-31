@@ -196,9 +196,31 @@ export function quotaBytes(srv) {
 // Bytes are scaled to each display formatter's basis (memory fmtBytes is
 // 1000-based, disk fmtTraffic/fmtGb is 1024-based) so the entered number
 // is exactly what shows.
-export function specTotalBytes(srv, kind, measured) {
-  const spec = num(kind === "mem" ? srv?.spec_mem_gb : srv?.spec_disk_gb);
+export function autoMemSpecGb(measured) {
+  // Whole-machine memory spec: MemTotal is a bit under the provisioned
+  // size (12G Oracle ARM reports ~12.50 decimal GB = 11.64 GiB).
+  // Snap to the integer GB spec when close; otherwise no guessing.
+  const est = num(measured) / 1000 ** 3 / 1.0417;
+  const snap = Math.round(est);
+  return snap >= 1 && snap <= 1024 && Math.abs(snap - est) <= 0.25 ? snap : 0;
+}
+export function autoSpecGb(srv, kind, measured, deviceTotal = 0) {
+  const manual = num(kind === "mem" ? srv?.spec_mem_gb : srv?.spec_disk_gb);
+  if (manual > 0) return manual;
+  if (kind === "disk") {
+    const dev = num(deviceTotal);
+    // Whole-disk size read on the machine (lsblk/blockdev): a 100G
+    // boot volume reports exactly 100 GiB even though df shows 95.82.
+    if (dev > 0 && dev >= num(measured) * 0.9) return Math.round(dev / GIB * 100) / 100;
+    return 0;
+  }
+  return autoMemSpecGb(measured);
+}
+export function specTotalBytes(srv, kind, measured, deviceTotal = 0) {
+  const spec = autoSpecGb(srv, kind, measured, deviceTotal);
   if (!(spec > 0)) return num(measured);
+  if (kind === "disk" && !(num(srv?.spec_disk_gb) > 0) && num(deviceTotal) > 0)
+    return num(deviceTotal);
   return spec * (kind === "mem" ? 1000 ** 3 : GIB);
 }
 
@@ -836,7 +858,7 @@ export function serverView(srv, st, monthly, sla, nowSec, idx, latestSha = "") {
     arch: cleanSysinfo(p.arch) || srv.arch || "", virt: cleanSysinfo(p.virt) || srv.virt || "",
     cores: num(p.cores), cpu_pct: num(p.cpu_pct),
     mem_used: num(p.mem_used), mem_total: specTotalBytes(srv, "mem", p.mem_total),
-    disk_used: num(p.disk_used), disk_total: specTotalBytes(srv, "disk", p.disk_total),
+    disk_used: num(p.disk_used), disk_total: specTotalBytes(srv, "disk", p.disk_total, p.disk_device_total),
     rx_speed: num(st?.rx_speed), tx_speed: num(st?.tx_speed),
     load1: num(p.load1), tcp: num(p.tcp), uptime_sec: num(p.uptime_sec),
     pings: Array.isArray(p.pings) ? p.pings.slice(0, 8).map((x) => ({ label: String(x?.label || "").slice(0, 24), ms: x?.ms === null || x?.ms === undefined ? null : num(x.ms), loss: x?.loss === null || x?.loss === undefined ? null : num(x.loss) })) : [], tcp_retrans: p.tcp_retrans === null || p.tcp_retrans === undefined ? null : num(p.tcp_retrans),
@@ -985,7 +1007,7 @@ async function currentRes(db, ids) {
     let po = {}; try { po = JSON.parse(r.payload || "{}"); } catch { }
     out[r.server_id] = {
       mem: { used: num(po.mem_used), total: num(po.mem_total) },
-      disk: { used: num(po.disk_used), total: num(po.disk_total) },
+      disk: { used: num(po.disk_used), total: num(po.disk_total), device_total: num(po.disk_device_total) },
     };
   }
   return out;
@@ -994,7 +1016,7 @@ function withCurrent(resources, cur, srv) {
   if (!cur) return resources;
   return { ...resources,
     mem: { ...resources.mem, used: cur.mem.used, total: specTotalBytes(srv, "mem", cur.mem.total) },
-    disk: { ...resources.disk, used: cur.disk.used, total: specTotalBytes(srv, "disk", cur.disk.total) } };
+    disk: { ...resources.disk, used: cur.disk.used, total: specTotalBytes(srv, "disk", cur.disk.total, cur.disk.device_total) } };
 }
 function seriesFrom(buckets, alias) {
   return buckets.filter((b) => b[`${alias}_cnt`] > 0)
@@ -2363,8 +2385,10 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
         for (const r of ((await db.prepare("SELECT server_id, period, rx_bytes, tx_bytes FROM monthly WHERE period >= ?")
           .bind(beijingDateStr(nowSec - 70 * 86400)).all()).results || []))
           monthly[`${r.server_id}|${r.period}`] = { rx: num(r.rx_bytes), tx: num(r.tx_bytes) };
+        const stateTotals = {};
         for (const r of ((await db.prepare("SELECT server_id, payload FROM state").all()).results || [])) {
           let po = {}; try { po = JSON.parse(r.payload || "{}"); } catch { }
+          stateTotals[r.server_id] = po;
           if (!po._pend_period) continue;
           const m = monthly[`${r.server_id}|${po._pend_period}`] ||= { rx: 0, tx: 0 };
           m.rx += num(po._pend_rx); m.tx += num(po._pend_tx);
@@ -2383,6 +2407,8 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
         }
         return list.map((srv) => ({ ...srv, ...geoView(srv), country: normalizeCountryCode(srv.country), show_alive: showDays(srv),
           account_id: accountIdOf(srv), monthly_used_gb: ownGb[srv.id],
+          spec_auto_mem_gb: autoSpecGb(srv, "mem", stateTotals[srv.id]?.mem_total),
+          spec_auto_disk_gb: autoSpecGb(srv, "disk", stateTotals[srv.id]?.disk_total, stateTotals[srv.id]?.disk_device_total),
           account_count: acctCount[accountIdOf(srv).toLowerCase()] || 1,
           account_used_gb: acctGb[accountIdOf(srv).toLowerCase()] || ownGb[srv.id] }));
       })(),

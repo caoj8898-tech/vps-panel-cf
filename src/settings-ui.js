@@ -456,9 +456,9 @@ function srvForm(s){
  '<div class="c4 m2"><label>每月重置日（1-28）</label><input id="f_reset_'+s.id+'" type="number" min="1" max="28" value="'+(s.reset_day||1)+'"></div>'+
  '<div class="c4 m2"><label>重置时区</label><select id="f_tz_'+s.id+'"><option value="local"'+(s.period_tz!=="utc"?" selected":"")+'>北京时间</option><option value="utc"'+(s.period_tz==="utc"?" selected":"")+'>UTC</option></select></div>'+
  '<div class="srvgroup">规格总量（按开机输入显示）</div>' +
- '<div class="c4 m3"><label>内存规格 GB（留空/0=实测）</label><input id="f_spec_mem_'+s.id+'" type="number" step="any" min="0" placeholder="如 12" value="'+(s.spec_mem_gb||"")+'"></div>' +
- '<div class="c4 m3"><label>磁盘规格 GB（留空/0=实测）</label><input id="f_spec_disk_'+s.id+'" type="number" step="any" min="0" placeholder="如 100" value="'+(s.spec_disk_gb||"")+'"></div>' +
- '<div class="c4 m6"><small>填开机时选的规格（如甲骨文内存 12、磁盘 100），首页总量就按填的显示，已用按实际；没填按机器实测总量。</small></div>' +
+ '<div class="c4 m3"><label>内存规格 GB（留空=自动读整机）</label><input id="f_spec_mem_'+s.id+'" type="number" step="any" min="0" placeholder="'+(s.spec_auto_mem_gb?"自动 "+s.spec_auto_mem_gb:"如 12")+'" value="'+(s.spec_mem_gb||"")+'"></div>' +
+ '<div class="c4 m3"><label>磁盘规格 GB（留空=自动读整盘）</label><input id="f_spec_disk_'+s.id+'" type="number" step="any" min="0" placeholder="'+(s.spec_auto_disk_gb?"自动 "+s.spec_auto_disk_gb:"如 100")+'" value="'+(s.spec_disk_gb||"")+'"></div>' +
+ '<div class="c4 m6"><small>不用填：Agent 直接读机器整盘大小（100G 卷就显示 100.00 GB）和整机内存规格自动显示，已用按实际；填了规格就按填的覆盖自动值，清空恢复自动。</small></div>' +
  '<div class="srvgroup">日期与类型</div>'+
  '<div class="c4 m3"><label>到期日（清空=无限期）</label>'+dateField("f_expire_"+s.id,"到期日",s.expire_date||"")+'</div>'+
  '<div class="c4 m3"><label>手动开通日期（存活天数用，清空=自动识别）</label>'+dateField("f_created_"+s.id,"手动开通日期",s.created_manual||"")+'</div>'+

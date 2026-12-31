@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, cityEn, normalizeCountryCode, quotaBytes, migrateLegacyQuota, specTotalBytes, fmtTrafficGb, fmtGb, GIB, normalizeRestock, restockMessage, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, classifyPasteLine, parsePlanInfo, parseIpInfo, configMissingFromNote, altFreshness, stockHit } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, cityEn, normalizeCountryCode, quotaBytes, migrateLegacyQuota, specTotalBytes, autoSpecGb, fmtTrafficGb, fmtGb, GIB, normalizeRestock, restockMessage, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, classifyPasteLine, parsePlanInfo, parseIpInfo, configMissingFromNote, altFreshness, stockHit } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -282,7 +282,7 @@ async function main() {
     eq(hist.json.resources.mem.day, 50, "detail resource mem day avg");
     eq(hist.json.resources.disk.peak, 20, "detail resource disk peak");
     eq(hist.json.resources.mem.used, 2147483648, "detail resource mem current used");
-    eq(hist.json.resources.mem.total, 4294967296, "detail resource mem current total");
+    eq(hist.json.resources.mem.total, 4000000000, "detail resource mem current total auto whole spec 4G");
     eq(oracleCmp.resources.disk.used, 10737418240, "compare resource disk current used");
     eq(oracleCmp.resources.disk.total, 53687091200, "compare resource disk current total");
     eq(oracleCmp.resources.disk.day, 20, "compare resource disk day avg");
@@ -1694,8 +1694,16 @@ async function main() {
     eq(fmtGb(specTotalBytes({ spec_disk_gb: 100 }, "disk", 102890000000)), "100.00 GB", "spec disk 100 shows 100.00 GB");
     eq(specTotalBytes({ spec_mem_gb: 12 }, "mem", 12500000000), 12 * 1000 ** 3, "spec mem 12 -> 12.00 GB fmtBytes basis");
     eq(specTotalBytes({}, "disk", 102890000000), 102890000000, "no spec disk = measured");
-    eq(specTotalBytes({ spec_mem_gb: 0 }, "mem", 12500000000), 12500000000, "spec mem 0 = measured");
+    eq(specTotalBytes({ spec_mem_gb: 0 }, "mem", 12500000000), 12000000000, "spec mem 0 = auto whole spec");
     ok(SETTINGS_HTML.includes("规格总量（按开机输入显示）") && SETTINGS_HTML.includes("f_spec_mem_") && SETTINGS_HTML.includes("f_spec_disk_"), "settings spec total fields");
+    // whole-disk auto: agent reports block device size, no manual fill needed
+    eq(fmtGb(specTotalBytes({}, "disk", 95.82 * GIB, 100 * GIB)), "100.00 GB", "whole disk 100G shows 100.00 without manual spec");
+    eq(fmtGb(specTotalBytes({ spec_disk_gb: 90 }, "disk", 95.82 * GIB, 100 * GIB)), "90.00 GB", "manual disk spec overrides whole disk");
+    eq(specTotalBytes({}, "disk", 95.82 * GIB, 0), 95.82 * GIB, "old agent no device size = measured df");
+    eq(autoSpecGb({}, "disk", 95.82 * GIB, 100 * GIB), 100, "auto disk spec 100");
+    eq(specTotalBytes({}, "mem", 12500000000), 12 * 1000 ** 3, "mem auto whole spec 12G");
+    eq(specTotalBytes({ spec_mem_gb: 16 }, "mem", 12500000000), 16 * 1000 ** 3, "manual mem spec overrides auto");
+    ok(AGENT_SH.includes("disk_device_total") && AGENT_SH.includes("blockdev"), "agent reports whole disk size");
     ok(DASHBOARD_HTML.includes("function fmtTraffic"), "dashboard fmtTraffic present");
     ok(DASHBOARD_HTML.includes("fmtTraffic(totalUsed)") && DASHBOARD_HTML.includes("fmtTraffic(s.monthly.used)") && DASHBOARD_HTML.includes("fmtTraffic(s.monthly.quota)"), "home total + monthly traffic use GiB formatting");
     ok(DASHBOARD_HTML.includes("fmtBytes(s.mem_used)"), "memory formatting untouched");
