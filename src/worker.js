@@ -190,6 +190,17 @@ export function migrateLegacyQuota(srv) {
 export function quotaBytes(srv) {
   return num(migrateLegacyQuota({ ...srv }).quota_gb) * GIB;
 }
+// Spec totals as entered at provisioning （开机规格）: when set, the panel
+// shows that total (disk 100G reads 100.00 GB, memory 12G reads 12.00 GB)
+// while used stays the measured value; blank/0 = measured total.
+// Bytes are scaled to each display formatter's basis (memory fmtBytes is
+// 1000-based, disk fmtTraffic/fmtGb is 1024-based) so the entered number
+// is exactly what shows.
+export function specTotalBytes(srv, kind, measured) {
+  const spec = num(kind === "mem" ? srv?.spec_mem_gb : srv?.spec_disk_gb);
+  if (!(spec > 0)) return num(measured);
+  return spec * (kind === "mem" ? 1000 ** 3 : GIB);
+}
 
 // ---------- time / period / alive ----------
 // period_tz: "utc" = UTC midnight reset (Oracle, aligns official calendar
@@ -824,8 +835,8 @@ export function serverView(srv, st, monthly, sla, nowSec, idx, latestSha = "") {
     cpu_model: p.cpu_model || "", os: p.os || srv.os || "",
     arch: cleanSysinfo(p.arch) || srv.arch || "", virt: cleanSysinfo(p.virt) || srv.virt || "",
     cores: num(p.cores), cpu_pct: num(p.cpu_pct),
-    mem_used: num(p.mem_used), mem_total: num(p.mem_total),
-    disk_used: num(p.disk_used), disk_total: num(p.disk_total),
+    mem_used: num(p.mem_used), mem_total: specTotalBytes(srv, "mem", p.mem_total),
+    disk_used: num(p.disk_used), disk_total: specTotalBytes(srv, "disk", p.disk_total),
     rx_speed: num(st?.rx_speed), tx_speed: num(st?.tx_speed),
     load1: num(p.load1), tcp: num(p.tcp), uptime_sec: num(p.uptime_sec),
     pings: Array.isArray(p.pings) ? p.pings.slice(0, 8).map((x) => ({ label: String(x?.label || "").slice(0, 24), ms: x?.ms === null || x?.ms === undefined ? null : num(x.ms), loss: x?.loss === null || x?.loss === undefined ? null : num(x.loss) })) : [], tcp_retrans: p.tcp_retrans === null || p.tcp_retrans === undefined ? null : num(p.tcp_retrans),
@@ -979,11 +990,11 @@ async function currentRes(db, ids) {
   }
   return out;
 }
-function withCurrent(resources, cur) {
+function withCurrent(resources, cur, srv) {
   if (!cur) return resources;
   return { ...resources,
-    mem: { ...resources.mem, used: cur.mem.used, total: cur.mem.total },
-    disk: { ...resources.disk, used: cur.disk.used, total: cur.disk.total } };
+    mem: { ...resources.mem, used: cur.mem.used, total: specTotalBytes(srv, "mem", cur.mem.total) },
+    disk: { ...resources.disk, used: cur.disk.used, total: specTotalBytes(srv, "disk", cur.disk.total) } };
 }
 function seriesFrom(buckets, alias) {
   return buckets.filter((b) => b[`${alias}_cnt`] > 0)
@@ -1046,7 +1057,7 @@ async function historyApi(db, servers, serverId, rangeKey, nowSec, quota) {
     };
   });
   const cur = await currentRes(db, [serverId]);
-  return { ...data, resources: withCurrent(data.resources, cur[serverId]) };
+  return { ...data, resources: withCurrent(data.resources, cur[serverId], srv) };
 }
 const COMPARE_METRICS = { ping1: "ping1", ping2: "ping2", ping3: "ping3", cpu: "cpu_pct", tx_speed: "tx_speed", rx_speed: "rx_speed" };
 async function compareApi(db, servers, metric, rangeKey, nowSec, quota) {
@@ -1087,7 +1098,7 @@ async function compareApi(db, servers, metric, rangeKey, nowSec, quota) {
     return { metric, range: rangeKey, bucket, from: fromTs, to: nowSec, servers: out, ranking, daytime_ranking: daytimeRanking, quota };
   });
   const cur = await currentRes(db, servers.map((s) => s.id));
-  return { ...data, servers: data.servers.map((s) => ({ ...s, resources: withCurrent(s.resources, cur[s.id]) })) };
+  return { ...data, servers: data.servers.map((s) => ({ ...s, resources: withCurrent(s.resources, cur[s.id], servers.find((x) => x.id === s.id)) })) };
 }
 
 // ---------- agent report ingestion ----------
@@ -1428,6 +1439,8 @@ function normalizeServerInput(body, existing = {}) {
   if (body.flag !== undefined) srv.flag = String(body.flag || "").replace(/[<>&"'`]/g, "").slice(0, 16);
   if (body.tags !== undefined) srv.tags = Array.isArray(body.tags) ? body.tags.map(String).slice(0, 10) : [];
   if (body.quota_gb !== undefined) srv.quota_gb = Math.max(0, num(body.quota_gb));
+  if (body.spec_mem_gb !== undefined) srv.spec_mem_gb = Math.min(100000, Math.max(0, num(body.spec_mem_gb)));
+  if (body.spec_disk_gb !== undefined) srv.spec_disk_gb = Math.min(1000000, Math.max(0, num(body.spec_disk_gb)));
   if (body.quota_unit === "gib") srv.quota_unit = "gib";
   migrateLegacyQuota(srv);
   if (body.net_mode !== undefined) srv.net_mode = ["tx", "rx", "both", "max"].includes(body.net_mode) ? body.net_mode : "tx";

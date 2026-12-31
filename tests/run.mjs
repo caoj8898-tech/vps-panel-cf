@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, cityEn, normalizeCountryCode, quotaBytes, migrateLegacyQuota, fmtTrafficGb, fmtGb, GIB, normalizeRestock, restockMessage, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, classifyPasteLine, parsePlanInfo, parseIpInfo, configMissingFromNote, altFreshness, stockHit } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, cityEn, normalizeCountryCode, quotaBytes, migrateLegacyQuota, specTotalBytes, fmtTrafficGb, fmtGb, GIB, normalizeRestock, restockMessage, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, classifyPasteLine, parsePlanInfo, parseIpInfo, configMissingFromNote, altFreshness, stockHit } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -1690,6 +1690,12 @@ async function main() {
     eq(fmtTrafficGb(10240 * GIB), "10.00 TB", "Oracle 10240 GiB -> 10.00 TB");
     eq(fmtGb(100 * GIB), "100.00 GB", "disk 100 GiB -> 100.00 GB");
     eq(fmtGb(102890000000), "95.82 GB", "Oracle 100G volume df bytes -> 95.82 GB GiB display");
+    // spec totals （开机规格）: entered total shows exactly, blank = measured
+    eq(fmtGb(specTotalBytes({ spec_disk_gb: 100 }, "disk", 102890000000)), "100.00 GB", "spec disk 100 shows 100.00 GB");
+    eq(specTotalBytes({ spec_mem_gb: 12 }, "mem", 12500000000), 12 * 1000 ** 3, "spec mem 12 -> 12.00 GB fmtBytes basis");
+    eq(specTotalBytes({}, "disk", 102890000000), 102890000000, "no spec disk = measured");
+    eq(specTotalBytes({ spec_mem_gb: 0 }, "mem", 12500000000), 12500000000, "spec mem 0 = measured");
+    ok(SETTINGS_HTML.includes("规格总量（按开机输入显示）") && SETTINGS_HTML.includes("f_spec_mem_") && SETTINGS_HTML.includes("f_spec_disk_"), "settings spec total fields");
     ok(DASHBOARD_HTML.includes("function fmtTraffic"), "dashboard fmtTraffic present");
     ok(DASHBOARD_HTML.includes("fmtTraffic(totalUsed)") && DASHBOARD_HTML.includes("fmtTraffic(s.monthly.used)") && DASHBOARD_HTML.includes("fmtTraffic(s.monthly.quota)"), "home total + monthly traffic use GiB formatting");
     ok(DASHBOARD_HTML.includes("fmtBytes(s.mem_used)"), "memory formatting untouched");
