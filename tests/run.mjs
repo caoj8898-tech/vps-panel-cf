@@ -1878,7 +1878,7 @@ async function main() {
       ok(fns.ipBadgeHtml({ ip: "2001:db8::9" }).includes("ipbadge v6"), "badge legacy ip shape v6");
       eq(fns.ipBadgeHtml({}), "", "badge empty when no ip");
       ok(fns.ipBadgeHtml({ ip4: "203.0.113.7", ip6: "" }).includes('class="netip"'), "ip span netip class for centering");
-      ok(DASHBOARD_HTML.includes(".net .netip { flex: 1; min-width: 0; text-align: center; }"), "netip centered in remaining blank css");
+      ok(DASHBOARD_HTML.includes(".net .netip { flex: 1 1 auto; white-space: nowrap; text-align: center; }"), "netip centered in remaining blank css");
     }
     // end-to-end: labels default -> edit -> state/settings -> clear restores default;
     // dual-stack report -> state ip4/ip6; v6-only report clears ip4
