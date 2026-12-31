@@ -156,10 +156,13 @@ export function cleanSysinfo(v) {
   const low = s.toLowerCase();
   return /^[a-z0-9][a-z0-9_.\-]{0,23}$/.test(low) ? low : "";
 }
+// Disk used/total display: GiB (1024-based), labelled GB — same basis as
+// the traffic figures, so a 100G volume no longer reads as 102.89 GB.
 export function fmtGb(n) {
   n = Number(n);
-  if (n < 10 * 1000 * 1000) return (n / 1000 ** 2).toFixed(1) + " MB";
-  return (n / 1000 ** 3).toFixed(2) + " GB";
+  if (n < 10 * 1024 * 1024) return (n / 1024 ** 2).toFixed(1) + " MB";
+  if (n >= 1024 ** 4) return (n / 1024 ** 4).toFixed(2) + " TB";
+  return (n / 1024 ** 3).toFixed(2) + " GB";
 }
 // Traffic is accounted in GiB (1024-based) like the providers do
 // (DediRock/MULTACOM quotas 2048/4096, Oracle free tier 10240), while the

@@ -1,7 +1,7 @@
 // vps-panel-cf tests: plain node, in-memory D1 fake, sandbox only.
 // Run: node tests/run.mjs   (needs Node >= 22.5 for node:sqlite)
 import { FakeD1 } from "./fake-d1.mjs";
-import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, cityEn, normalizeCountryCode, quotaBytes, migrateLegacyQuota, fmtTrafficGb, GIB, normalizeRestock, restockMessage, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, classifyPasteLine, parsePlanInfo, parseIpInfo, configMissingFromNote, altFreshness, stockHit } from "../src/worker.js";
+import worker, { handleFetch, runCron, periodKey, aliveDays, serverType, onlineDays, hashPassword, verifyPassword, agentSha, AGENT_SH, notify, serverchanDaily, VERSION, importData, siteTitle, runDomainReminders, normalizeDomainReminders, geoView, geoNeedsLookup, lookupIpGeo, normalizeProvider, cityZh, cityEn, normalizeCountryCode, quotaBytes, migrateLegacyQuota, fmtTrafficGb, fmtGb, GIB, normalizeRestock, restockMessage, runRestockTick, parseStock, parseCoupon, validatePublicUrl, takeProbeTasks, applyProbeResults, queueFetchTask, fetchTaskStage, parsePastedText, classifyPasteLine, parsePlanInfo, parseIpInfo, configMissingFromNote, altFreshness, stockHit } from "../src/worker.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DASHBOARD_HTML, LOGIN_HTML } from "../src/ui.js";
@@ -1688,9 +1688,13 @@ async function main() {
     eq(fmtTrafficGb(2048 * GIB), "2.00 TB", "2048 GiB -> 2.00 TB");
     eq(fmtTrafficGb(4096 * GIB), "4.00 TB", "4096 GiB -> 4.00 TB");
     eq(fmtTrafficGb(10240 * GIB), "10.00 TB", "Oracle 10240 GiB -> 10.00 TB");
+    eq(fmtGb(100 * GIB), "100.00 GB", "disk 100 GiB -> 100.00 GB");
+    eq(fmtGb(102890000000), "95.82 GB", "Oracle 100G volume df bytes -> 95.82 GB GiB display");
     ok(DASHBOARD_HTML.includes("function fmtTraffic"), "dashboard fmtTraffic present");
     ok(DASHBOARD_HTML.includes("fmtTraffic(totalUsed)") && DASHBOARD_HTML.includes("fmtTraffic(s.monthly.used)") && DASHBOARD_HTML.includes("fmtTraffic(s.monthly.quota)"), "home total + monthly traffic use GiB formatting");
-    ok(DASHBOARD_HTML.includes("fmtBytes(s.mem_used)") && DASHBOARD_HTML.includes("fmtBytes(s.disk_used)"), "memory/disk formatting untouched");
+    ok(DASHBOARD_HTML.includes("fmtBytes(s.mem_used)"), "memory formatting untouched");
+    ok(DASHBOARD_HTML.includes("fmtTraffic(s.disk_used)") && DASHBOARD_HTML.includes("fmtTraffic(s.disk_total)"), "disk used/total GiB formatting");
+    ok(DASHBOARD_HTML.includes('kind === "disk" ? fmtTraffic : fmtBytes') && DASHBOARD_HTML.includes("resCur(st, it.k)"), "resource compare disk GiB, memory unchanged");
     ok(DASHBOARD_HTML.includes('id="eventsToggle"') && DASHBOARD_HTML.includes("显示日志") && DASHBOARD_HTML.includes("events_visible") && DASHBOARD_HTML.includes("setEventsVisible"), "events collapse switch + remembered choice");
     ok(DASHBOARD_HTML.includes(".evswitch input:checked ~ .track { background: #30d158; }"), "events switch Apple green");
     ok(AGENT_SH.includes('tr.get("month") or tr.get("months")'), "agent vnstat month/months compatible");
