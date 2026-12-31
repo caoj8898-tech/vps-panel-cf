@@ -1897,6 +1897,14 @@ async function main() {
       eq(fns.ipBadgeHtml({}), "", "badge empty when no ip");
       ok(fns.ipBadgeHtml({ ip4: "203.0.113.7", ip6: "" }).includes('class="netip"'), "ip span netip class for centering");
       ok(DASHBOARD_HTML.includes(".net .netip { flex: 1 1 auto; white-space: nowrap; text-align: center; }"), "netip centered in remaining blank css");
+      const mOrd = DASHBOARD_HTML.match(/function orderedCarrierPings\(pings\) \{[\s\S]*?\n\}\nfunction ipBadgeHtml/);
+      ok(!!mOrd, "orderedCarrierPings logic found");
+      if (mOrd) {
+        const ord = new Function(mOrd[0].replace(/\nfunction ipBadgeHtml$/, "") + ";return orderedCarrierPings;")();
+        eq(ord([{ label: "电信" }, { label: "移动" }, { label: "联通" }]).map((x) => x.label).join(","), "电信,联通,移动", "carrier order unicom before mobile");
+        eq(ord([{ label: "移动" }, { label: "联通" }, { label: "电信" }]).map((x) => x.label).join(","), "电信,联通,移动", "carrier order normalized regardless of report order");
+      }
+      ok(DASHBOARD_HTML.includes("const pills = orderedPings.map") && DASHBOARD_HTML.includes("const lossRow = orderedPings.map"), "latency and loss rows share carrier order");
     }
     // end-to-end: labels default -> edit -> state/settings -> clear restores default;
     // dual-stack report -> state ip4/ip6; v6-only report clears ip4
