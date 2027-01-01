@@ -1932,7 +1932,7 @@ export function restockOf(settings) {
 // advanced while paused, so the first cron after resume checks at once.
 // The 2-minute cron only does a due-check; a due round fetches each
 // enabled plan once.
-async function runRestockCronTick(db, settings, nowSec, fetchFn, { force = false } = {}) {
+async function runRestockCronTick(db, settings, nowSec, fetchFn, { force = false, onlyPlanId = "" } = {}) {
   const cfg = restockOf(settings);
   if (!cfg.enabled || monitorState(settings).paused)
     return { ran: false, checked: 0, notified: [] };
@@ -1943,7 +1943,7 @@ async function runRestockCronTick(db, settings, nowSec, fetchFn, { force = false
     probeAvailable = num(st?.m) > 0 && nowSec - num(st.m) < 180;
   } catch { }
   const res = await runRestockTick(cfg, nowSec, {
-    fetchFn, probeAvailable, force,
+    fetchFn, probeAvailable, force, onlyPlanId,
     persistFn: async (c) => {
       settings.restock = JSON.stringify(c);
       await setSetting(db, "restock", settings.restock);
@@ -2698,6 +2698,31 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     if (error) return json({ error: "请求格式不对" }, error);
     const cfg = restockOf(settings);
     const action = String(data.action || "");
+    if (action === "fix_plan") {
+      // 修复 button beside a 无法识别 error: re-run only this plan
+      // through the full fallback chain (stock -> order -> fallback
+      // -> aggregator -> probe queue) right now. On a known verdict
+      // last_result/last_error clear and the button disappears.
+      if (!cfg.enabled)
+        return json({ ok: false, error: "补货提醒总开关关着，先打开再修复",
+          restock: restockView(cfg, nowSec) }, 409);
+      if (monitorState(settings).paused)
+        return json({ ok: false, error: "监控总开关暂停中，恢复监控后才能修复",
+          restock: restockView(cfg, nowSec) }, 409);
+      const plan = cfg.plans.find((x) => x.id === String(data.id || ""));
+      if (!plan) return json({ error: "套餐不存在" }, 404);
+      if (!plan.enabled)
+        return json({ ok: false, error: "这一档开关关着，先打开再修复",
+          restock: restockView(cfg, nowSec) }, 409);
+      const wait = 10 - (nowSec - (plan.last_checked_at || 0));
+      if (plan.last_checked_at && wait > 0)
+        return json({ ok: false, error: `刚查过，${wait} 秒后再点修复`,
+          wait_sec: wait, restock: restockView(cfg, nowSec) }, 429);
+      const res = await runRestockCronTick(db, settings, nowSec, fetchFn,
+        { force: true, onlyPlanId: plan.id });
+      return json({ ok: true, checked: res.checked, notified: res.notified,
+        restock: restockView(restockOf(settings), nowSec) });
+    }
     if (action === "check_now") {
       // 立即检查： one full round right now (blocked plans queue probe
       // tasks the same way), rate-limited so the button cannot be

@@ -27,17 +27,30 @@ export const RESTOCK_MAX_REDIRECTS = 3;
 // SoftShellWeb Los Angeles LXC Two is a to-verify candidate that must NOT
 // be auto-added; Dedirock/CloudCone are excluded providers.
 export const DEFAULT_RESTOCK_PLANS = [
+  // GreenCloud unified fallback (2027-01-01): all three plans share
+  // the same four rings — PickMyVPS stock page -> official order page
+  // -> official category page -> aggregator (VPSCost, JSON-LD
+  // availability, freshness-gated). Root cause of SJC showing
+  // 无法识别 while LA/AZ read fine: GreenCloud delisted
+  // BudgetKVMSJC-2 from the category page (only the 8G San Jose plan
+  // remained listed; LA/AZ 4G plans stayed), so the category ring
+  // had no marker for SJC, and stock+order were both 403-walled.
+  // The aggregator ring now decides that case, same as TNAHosting.
   { id: "seed-gc-la", name: "绿云 BudgetKVMLA-2", note: "洛杉矶 · 2核4G · 35G SSD · 4TB/月", price: 25,
     stock_url: "https://stock.pickmyvps.com/store/greencloud/budgetkvmla-2-dyt43ywoot",
     order_url: "https://greencloudvps.com/billing/cart.php?a=add&pid=1587",
-    fallback_url: "https://greencloudvps.com/billing/store/budget-kvm-sale" },
+    fallback_url: "https://greencloudvps.com/billing/store/budget-kvm-sale",
+    alt_url: "https://vpscost.com/en/plan/greencloudvps-budgetkvmla-2" },
   { id: "seed-gc-sjc", name: "绿云 BudgetKVMSJC-2", note: "圣何塞 · 2核4G · 35G SSD · 4TB/月", price: 25,
     stock_url: "https://stock.pickmyvps.com/store/greencloud/budgetkvmsjc-2-p24b8l6n4u",
     order_url: "https://greencloudvps.com/billing/cart.php?a=add&pid=837",
-    fallback_url: "https://greencloudvps.com/billing/store/budget-kvm-sale" },
+    fallback_url: "https://greencloudvps.com/billing/store/budget-kvm-sale",
+    alt_url: "https://vpscost.com/en/plan/greencloudvps-budgetkvmsjc-2" },
   { id: "seed-gc-az", name: "绿云 BudgetKVMAZ-2", note: "凤凰城 · 2核4G · 35G SSD · 4TB/月", price: 25,
     stock_url: "https://stock.pickmyvps.com/store/greencloud/budgetkvmaz-2-wo17t2h5c7",
-    order_url: "https://greencloudvps.com/billing/store/budget-kvm-sale" },
+    order_url: "https://greencloudvps.com/billing/store/budget-kvm-sale",
+    fallback_url: "https://greencloudvps.com/billing/store/budget-kvm-sale",
+    alt_url: "https://vpscost.com/en/plan/greencloudvps-budgetkvmaz-2" },
   { id: "seed-ssw-west", name: "SoftShellWeb USA-West-S2", note: "圣何塞 · 2核2G · 40G SSD · 3TB/月", price: 21.95,
     stock_url: "https://softshellweb.com/client/store/summer-mega-sale-2025",
     order_url: "https://softshellweb.com/client/store/summer-mega-sale-2025" },
@@ -46,7 +59,11 @@ export const DEFAULT_RESTOCK_PLANS = [
     order_url: "https://softshellweb.com/client/store/summer-mega-sale-2025" },
   { id: "seed-rn-bf", name: "RackNerd 黑五 1GB", note: "多机房 · 1核1G · 20G SSD · 3TB/月", price: 15.98,
     stock_url: "https://my.racknerd.com/cart.php?a=add&pid=968",
-    order_url: "https://my.racknerd.com/cart.php?a=add&pid=968" },
+    order_url: "https://my.racknerd.com/cart.php?a=add&pid=968",
+    // Same unified aggregator ring: RackNerd cart walls Worker
+    // egress with 403 too (2027-01-01); VPSCost tracks this exact
+    // $15.98 Black Friday 1GB plan with JSON-LD availability.
+    alt_url: "https://vpscost.com/en/plan/racknerd-1-gb-kvm-vps-black-friday-2026" },
   { id: "seed-tna", name: "TNAHosting SSD KVM 1GB", note: "芝加哥 · 2核1G · 30G SSD · 15TB/月", price: 16,
     stock_url: "https://tnahosting.net/billing/index.php/store/kvm-ssd/ssd-kvm-1gb",
     order_url: "https://tnahosting.net/billing/index.php/store/kvm-ssd/ssd-kvm-1gb",
@@ -532,6 +549,19 @@ export function parseStock(html, planName = "") {
     if (lower.indexOf(tok.toLowerCase(), i + 1) < 0 && text.length < 6000) break;
     return "unknown";
   }
+  // Plan name absent but sibling models present (GreenCloud category
+  // page 2027-01-01: BudgetKVMSJC-2 delisted, LA/AZ still listed):
+  // this is a list page without this plan, so other plans' markers
+  // must not decide it — no marker, next ring decides.
+  const modelTok = tokens.map((t) => t.match(/[A-Za-z]{4,}[A-Za-z0-9]*-\d+/)?.[0])
+    .find(Boolean);
+  if (modelTok) {
+    const prefix = modelTok.slice(0, 6).toLowerCase();
+    const siblings = text.match(/[A-Za-z]{4,}[A-Za-z0-9]*-\d+/g) || [];
+    if (siblings.some((t) => t.toLowerCase().startsWith(prefix)
+        && t.toLowerCase() !== modelTok.toLowerCase()))
+      return "unknown";
+  }
   return markerVerdict(text);
 }
 
@@ -559,6 +589,15 @@ export function stockHit(html, planName = "") {
 const MONTHS = { jan:0,feb:1,mar:2,apr:3,may:4,jun:5,jul:6,aug:7,sep:8,oct:9,nov:10,dec:11 };
 export function altFreshness(html, nowSec) {
   const text = htmlToText(html);
+  // VPSCost prints "Stock confirmed: 2027-01-01 03:58 (UTC)" (or
+  // "Last check attempt: ..."); without this the freshness gate was
+  // silently skipped for that aggregator.
+  const iso = text.match(/(?:stock confirmed|last check(?:ed| attempt)?)\s*:?\s*(\d{4})-(\d{1,2})-(\d{1,2})/i);
+  if (iso) {
+    const t = Date.UTC(+iso[1], +iso[2] - 1, +iso[3]) / 1000;
+    return { ageDays: Math.max(0, Math.floor((nowSec - t) / 86400)),
+      label: `${+iso[2]}-${+iso[3]}` };
+  }
   let m = text.match(/last checked\s+([A-Za-z]{3})[a-z]*\s+(\d{1,2}),?\s+(\d{4})/i);
   let y, mo, d;
   if (m && MONTHS[m[1].toLowerCase()] !== undefined) { mo = MONTHS[m[1].toLowerCase()]; d = +m[2]; y = +m[3]; }
@@ -1208,19 +1247,33 @@ export async function applyProbeResults(cfg, results, nowSec, { notifyFn, persis
 // notifyFn(text, plan) -> {ok:[], failed:[]} like worker.notify.
 // Coupon search happens ONLY on a sold-out -> in-stock transition here
 // (the other moment is add-time auto-fetch in the API layer).
-export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn, persistFn, probeAvailable = false, force = false }) {
+export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn, persistFn, probeAvailable = false, force = false, onlyPlanId = "" }) {
   if (!cfg.enabled) return { ran: false, checked: 0, notified: [] };
   // force = the 立即检查 button: same full round (incl. probe queueing
   // for blocked plans), just not gated on the interval due-check.
-  if (!force && cfg.last_check_at && nowSec - cfg.last_check_at < cfg.interval_min * 60)
+  // onlyPlanId = the per-plan 修复 button beside a 无法识别 error:
+  // re-run that one plan through the full fallback chain right now,
+  // without touching the round schedule or other plans.
+  if (!force && !onlyPlanId && cfg.last_check_at && nowSec - cfg.last_check_at < cfg.interval_min * 60)
     return { ran: false, checked: 0, notified: [] };
-  cfg.last_check_at = nowSec;
+  if (!onlyPlanId) cfg.last_check_at = nowSec;
   const notified = [];
   let checked = 0;
+  // Same-merchant plans share fallback pages (GreenCloud x3 share the
+  // category list; SoftShellWeb x2 share the store page). Fetch each
+  // address once per round and judge it per plan name: repeated
+  // same-second hits on one merchant page are what earns 403s, and
+  // one plan's walled retry must not wall its siblings.
+  const pageCache = new Map();
+  const cachedFetch = (url) => {
+    if (!pageCache.has(url)) pageCache.set(url, fetchStockPage(fetchFn, url));
+    return pageCache.get(url);
+  };
   for (const plan of cfg.plans.slice(0, RESTOCK_MAX_PLANS)) {
     if (!plan.enabled) continue;
+    if (onlyPlanId && plan.id !== onlyPlanId) continue;
     checked++;
-    let page = await fetchStockPage(fetchFn, plan.stock_url);
+    let page = await cachedFetch(plan.stock_url);
     let verdict = page.ok ? parseStock(page.text, plan.name) : "unknown";
     let orderText = "";
     let blocked = !!page.blocked;
@@ -1239,9 +1292,11 @@ export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn, persistFn
     // judged by the window around the plan name) is the third source.
     // Phoenix recovered via its category page while LA/SJC pid pages
     // stayed walled, so category is a first-class stage, not a hack.
+    const triedUrls = new Set([plan.stock_url]);
     for (const [label, url] of [["下单页", plan.order_url], ["备用页", plan.fallback_url], ["聚合站", plan.alt_url]]) {
-      if (verdict !== "unknown" || !url || url === plan.stock_url) continue;
-      const alt = await fetchStockPage(fetchFn, url);
+      if (verdict !== "unknown" || !url || triedUrls.has(url)) continue;
+      triedUrls.add(url);
+      const alt = await cachedFetch(url);
       let av = alt.ok ? parseStock(alt.text, plan.name) : "unknown";
       let note = alt.ok ? stockHit(alt.text, plan.name) : "";
       if (label === "聚合站" && alt.ok) {
@@ -1278,7 +1333,7 @@ export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn, persistFn
         plan.order_url && plan.order_url !== plan.stock_url &&
         !parseCoupon(page.text).code) {
       // Coupon-search moment #2 also covers the order page.
-      const orderPage = await fetchStockPage(fetchFn, plan.order_url);
+      const orderPage = await cachedFetch(plan.order_url);
       if (orderPage.ok) orderText = orderPage.text;
     }
     // Known verdict: any queued probe task for this plan is moot.

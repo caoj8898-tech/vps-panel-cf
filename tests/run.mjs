@@ -2651,7 +2651,7 @@ async function main() {
       eq(mr.json.checked, 7, "check_now checks all enabled plans");
       eq(mr.json.restock.last_check_at, T0 + 60, "check_now updates last check time");
       eq(mr.json.restock.next_check_at, T0 + 60 + 20 * 60, "check_now pushes next auto check");
-      ok(manualFetches >= 7, "check_now really fetched stock pages");
+      ok(manualFetches >= 6, "check_now really fetched stock pages (shared pages deduped)");
       const fetchesAfterFirst = manualFetches;
       mr = await req(envCron, "/api/restock", { method: "POST", headers: authCron,
         now: T0 + 90, fetchFn: manualFetch, body: { action: "check_now" } });
@@ -2880,9 +2880,9 @@ async function main() {
           ? new Response("<title>One moment, please...</title>", { status: 200 })
           : new Response("cf", { status: 403 }) });
       eq(cfgW5.plans[0].last_error,
-        "库存页被拦截403·下单页被拦截403·备用页人机验证，探针代查中",
+        "库存页被拦截403·下单页被拦截403·备用页人机验证·聚合站被拦截403，探针代查中",
         "per-address staged reason", cfgW5.plans[0].last_error);
-      eq(cfgW5.probe_tasks[0].urls.length, 3, "probe task carries stock+order+fallback");
+      eq(cfgW5.probe_tasks[0].urls.length, 4, "probe task carries stock+order+fallback+aggregator");
       eq(cfgW5.probe_tasks[0].name, "绿云 BudgetKVMSJC-2", "probe task carries plan name for snippet window");
       ok(AGENT_SH.includes("one moment, please") && AGENT_SH.includes('snippet(text, t.get("name"'),
         "agent snippet: challenge variant + plan-name window");
@@ -2976,6 +2976,60 @@ async function main() {
         "immediate check executes aggregator fourth ring", cfgForce.plans[0].last_diag);
       ok(DASHBOARD_HTML.includes(".rnew { display: inline-block; white-space: nowrap;"),
         "new-stock marker stays one line");
+      // GreenCloud SJC reality 2027-01-01: delisted from category
+      // page (no marker), stock+order 403 -> aggregator ring decides.
+      const gcAgg = '<script type="application/ld+json">{"offers":{"availability":"https://schema.org/OutOfStock"}}</script>'
+        + "<p>BudgetKVMSJC-2 Stock confirmed: 2026-12-30 03:58 (UTC)</p>";
+      eq(altFreshness(gcAgg, tnaNow).ageDays, 0, "vpscost ISO freshness parsed");
+      const cfgGc = normalizeRestock({ seeded: true, enabled: true, interval_min: 20,
+        last_check_at: 0, plans: [
+          { id: "seed-gc-la", name: "绿云 BudgetKVMLA-2", enabled: true, status: "out",
+            stock_url: "https://example.com/la-stock", order_url: "https://example.com/la-order" },
+          { id: "seed-gc-sjc", name: "绿云 BudgetKVMSJC-2", enabled: true, status: "out",
+            stock_url: "https://example.com/sjc-stock", order_url: "https://example.com/sjc-order" },
+          { id: "seed-gc-az", name: "绿云 BudgetKVMAZ-2", enabled: true, status: "out",
+            stock_url: "https://example.com/az-stock",
+            order_url: "https://greencloudvps.com/billing/store/budget-kvm-sale" },
+          { id: "seed-rn-bf", name: "RackNerd 黑五 1GB", enabled: true, status: "out",
+            stock_url: "https://example.com/rn-stock", order_url: "https://example.com/rn-stock" }] });
+      ok(cfgGc.plans.every((x) => x.alt_url.includes("vpscost.com")),
+        "greencloud x3 + racknerd unified aggregator ring backfilled");
+      ok(cfgGc.plans[2].fallback_url.includes("budget-kvm-sale"),
+        "seed AZ fallback category url backfilled like LA/SJC");
+      let catFetches = 0;
+      const catNoSjc = "<p>BudgetKVMLA-2 Out of Stock</p><p>BudgetKVMAZ-2 Out of Stock</p>";
+      await runRestockTick(cfgGc, tnaNow, { notifyFn: uNotify, probeAvailable: true,
+        fetchFn: async (url) => {
+          const u = String(url);
+          if (u.includes("budget-kvm-sale")) { catFetches++; return new Response(catNoSjc); }
+          if (u.includes("vpscost")) return new Response(gcAgg);
+          return new Response("cf", { status: 403 });
+        } });
+      eq(catFetches, 1, "shared category page fetched once per round");
+      eq(cfgGc.plans[1].last_result, "out", "SJC delisted from category: aggregator verdict");
+      eq(cfgGc.plans[1].last_error, "", "SJC aggregator verdict clears error");
+      ok(cfgGc.plans[1].last_diag.includes("聚合站200命中OutOfStock"),
+        "SJC diag names aggregator ring", cfgGc.plans[1].last_diag);
+      eq(cfgGc.plans[3].last_result, "out", "racknerd 403: aggregator verdict");
+      // 修复 button: onlyPlanId re-runs one plan full chain, others
+      // and round schedule untouched; known verdict clears error so
+      // the button (rendered only on unknown) disappears.
+      cfgGc.plans[1].last_result = "unknown";
+      cfgGc.plans[1].last_error = "库存页被拦截403，探针代查中";
+      const schedBefore = cfgGc.last_check_at;
+      const laChecked = cfgGc.plans[0].last_checked_at;
+      await runRestockTick(cfgGc, tnaNow + 3600, { notifyFn: uNotify, probeAvailable: true,
+        force: true, onlyPlanId: "seed-gc-sjc",
+        fetchFn: async (url) => String(url).includes("vpscost")
+          ? new Response(gcAgg.replace("2026-12-30", "2026-12-30"))
+          : new Response("cf", { status: 403 }) });
+      eq(cfgGc.plans[1].last_result, "out", "fix recheck: verdict known");
+      eq(cfgGc.plans[1].last_error, "", "fix recheck: error cleared, button gone");
+      eq(cfgGc.last_check_at, schedBefore, "fix recheck: schedule untouched");
+      eq(cfgGc.plans[0].last_checked_at, laChecked, "fix recheck: other plans untouched");
+      ok(DASHBOARD_HTML.includes('class="rfix"') && DASHBOARD_HTML.includes("fixRestockPlan")
+        && DASHBOARD_HTML.includes('action: "fix_plan"'),
+        "fix button beside unknown error wired to fix_plan");
     }
     // Mobile restock button sits just below the domain-reminder line:
     // top:-48px (up 8px from -40), title row reserve unchanged.
