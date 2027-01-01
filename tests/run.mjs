@@ -3255,6 +3255,32 @@ async function main() {
         notifyFn: nFn, probeAvailable: true });
       eq(cfgU.probe_tasks.length, 1, "no-marker unknown also queues probe");
       ok(cfgU.plans[0].last_error.includes("探针代查中"), "no-marker staged reason", cfgU.plans[0].last_error);
+      // Dedirock promo stuck at 探针代查中 (2027-01-01): re-queueing
+      // (auto round / fix click) must keep the in-flight nonce and
+      // tried list, a silent assignee rotates after 180s (not 600),
+      // and the agent snippet keys carry Chinese stock markers
+      // (0 个可用) so a zh page verdict survives snippet extraction.
+      const nonceU = cfgU.probe_tasks[0].nonce;
+      takeProbeTasks(cfgU, "dd", T0 + 30);
+      await runRestockTick(cfgU, T0 + 60, { fetchFn: async () => new Response("cf", { status: 403 }),
+        notifyFn: nFn, probeAvailable: true, force: true, onlyPlanId: "x" });
+      eq(cfgU.probe_tasks[0].nonce, nonceU, "requeue keeps in-flight probe nonce");
+      eq(takeProbeTasks(cfgU, "cc", T0 + 30 + 179).length, 0, "silent probe holds task under 180s");
+      eq(takeProbeTasks(cfgU, "cc", T0 + 30 + 181).length, 1, "silent probe rotates after 180s");
+      ok(cfgU.probe_tasks[0].tried.includes("dd"), "silent probe counted as tried");
+      ok(AGENT_SH.includes("个可用") && AGENT_SH.includes("无货")
+        && AGENT_SH.includes("立即购买"), "agent snippet keys carry zh stock markers");
+      // Fix-button rate limit: first click after an auto round must
+      // not be blocked (last_checked_at is auto-stamped); only
+      // repeated fix clicks (last_fix_at) are limited.
+      const workerSrc = await (await import("node:fs/promises"))
+        .readFile(new URL("../src/worker.js", import.meta.url), "utf8");
+      ok(workerSrc.includes("plan.last_fix_at") && !workerSrc.includes("10 - (nowSec - (plan.last_checked_at"),
+        "fix rate limit uses last_fix_at, not auto last_checked_at");
+      eq(normalizeRestock({ seeded: true, plans: [{ id: "d", name: "促销 2 GB KVM VPS 洛杉矶",
+        stock_url: "https://billing.dedirock.com/index.php/store/promo-vps-los-angeles",
+        last_checked_at: T0, last_fix_at: 0 }] }).plans[0].last_fix_at, 0,
+        "last_fix_at defaults 0: first fix click never rate-limited");
     }
 
     // ---- Backup round-trip: ALL settings identical after restore ----

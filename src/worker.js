@@ -2714,10 +2714,15 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
       if (!plan.enabled)
         return json({ ok: false, error: "这一档开关关着，先打开再修复",
           restock: restockView(cfg, nowSec) }, 409);
-      const wait = 10 - (nowSec - (plan.last_checked_at || 0));
-      if (plan.last_checked_at && wait > 0)
+      // Rate-limit repeated fix clicks only (last_fix_at), never the
+      // first click after an auto round stamped last_checked_at.
+      const wait = 10 - (nowSec - (plan.last_fix_at || 0));
+      if (plan.last_fix_at && wait > 0)
         return json({ ok: false, error: `刚查过，${wait} 秒后再点修复`,
           wait_sec: wait, restock: restockView(cfg, nowSec) }, 429);
+      plan.last_fix_at = nowSec;
+      settings.restock = JSON.stringify(cfg);
+      await setSetting(db, "restock", settings.restock);
       const res = await runRestockCronTick(db, settings, nowSec, fetchFn,
         { force: true, onlyPlanId: plan.id });
       return json({ ok: true, checked: res.checked, notified: res.notified,

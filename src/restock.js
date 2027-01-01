@@ -106,6 +106,11 @@ export function normalizeRestockPlan(p) {
     status: ["in", "out", "unknown"].includes(p.status) ? p.status : "unknown",
     last_result: ["in", "out", "unknown", ""].includes(p.last_result) ? p.last_result : "",
     last_checked_at: Math.max(0, Math.trunc(Number(p.last_checked_at) || 0)),
+    // last_fix_at: last 修复-button click only. The fix rate limit
+    // must NOT use last_checked_at: an auto round stamps that, so
+    // Alex's first fix click seconds after an auto check was
+    // wrongly told "8 秒后再点" (2027-01-01).
+    last_fix_at: Math.max(0, Math.trunc(Number(p.last_fix_at) || 0)),
     coupon: cleanText(p.coupon, 64),
     coupon_note: cleanText(p.coupon_note, 200),
     coupon_at: Math.max(0, Math.trunc(Number(p.coupon_at) || 0)),
@@ -1060,10 +1065,22 @@ export function queueProbeTask(cfg, plan, nowSec) {
     .filter((u, i, a) => u && a.indexOf(u) === i && validatePublicUrl(u).ok)
     .slice(0, 4);
   if (!urls.length) return null;
+  const existing = (cfg.probe_tasks || []).find((t) => t.plan_id === plan.id);
+  // A probe may already hold this task and return on its next report
+  // (~60s cycle). Replacing the nonce here (every auto round / fix
+  // click) silently discarded that in-flight result and reset the
+  // tried list, so rotation never exhausted and the plan sat at
+  // 探针代查中 forever (Dedirock promo, 2027-01-01). Keep a fresh
+  // in-flight task as-is; carry tried over when re-queueing.
+  if (existing && JSON.stringify(existing.urls) === JSON.stringify(urls)
+      && nowSec - (existing.queued_at || 0) < 600)
+    return existing;
   cfg.probe_tasks = (cfg.probe_tasks || []).filter((t) => t.plan_id !== plan.id);
   const task = { plan_id: plan.id, name: plan.name, urls,
     nonce: `${plan.id}-${nowSec}-${Math.random().toString(36).slice(2, 8)}`,
-    queued_at: nowSec, assigned_to: "", assigned_at: 0, tried: [] };
+    queued_at: nowSec, assigned_to: "", assigned_at: 0,
+    tried: existing && JSON.stringify(existing.urls) === JSON.stringify(urls)
+      ? [...(existing.tried || [])] : [] };
   cfg.probe_tasks.push(task);
   return task;
 }
@@ -1118,7 +1135,16 @@ export function takeProbeTasks(cfg, serverId, nowSec) {
   for (const t of cfg.probe_tasks || []) {
     if (nowSec - t.queued_at > 3600) continue; // stale round, drop
     if ((t.tried || []).includes(serverId)) continue; // already failed here, rotate
-    if (t.assigned_to && t.assigned_to !== serverId && nowSec - t.assigned_at < 600) continue;
+    // A healthy probe returns on its next ~60s report (worst ~128s).
+    // 600s here left a silent/dead probe holding the task for 10 min
+    // per rotation; 180s matches the fetch-task rotation window.
+    if (t.assigned_to && t.assigned_to !== serverId && nowSec - t.assigned_at < 180) continue;
+    if (t.assigned_to && t.assigned_to !== serverId) {
+      // Silent assignee: count it as tried so it is not re-offered
+      // and rotation can exhaust instead of looping 代查中.
+      t.tried = [...new Set([...(t.tried || []), t.assigned_to])];
+      if (t.tried.includes(serverId)) continue;
+    }
     // Same-server retake must NOT refresh assigned_at: the assignee
     // reports every cycle, so refreshing would make the stale-rotate
     // window unreachable when its result never comes back.
