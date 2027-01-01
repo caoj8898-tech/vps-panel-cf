@@ -75,6 +75,27 @@ export const DEFAULT_RESTOCK_PLANS = [
     alt_url: "https://crowsnest.network/plan/tnahosting/ssd-kvm-1gb/" },
 ];
 
+// Known aggregator rings for user-added plans whose merchant pages
+// wall BOTH Worker and probe egress (Dedirock promo LA, 2027-01-01:
+// billing.dedirock.com answers 403 to Worker and to every datacenter
+// probe, so the probe chain can never return a verdict and 修复
+// appeared to do nothing). KiX VPS rechecks DediRock stock every
+// 30 minutes and lists this exact plan; alt_name is the name as
+// printed there (the plan's Chinese name never appears on that page,
+// so window matching needs the aggregator's own wording).
+const KNOWN_ALT_PLANS = [
+  { match: (name, url) =>
+      (/dedirock\.com/i.test(url) && /promo/i.test(url) &&
+        /(los-angeles|\bla\b)/i.test(url)) ||
+      (/(促销|promo)/i.test(name) && /2\s*gb/i.test(name) &&
+        /(洛杉矶|los angeles)/i.test(name)),
+    alt_url: "https://cloud.kixtools.com/en/provider/dedirock",
+    alt_name: "Promo 2 GB KVM VPS LA" },
+];
+export function knownAltPlan(name, stockUrl) {
+  return KNOWN_ALT_PLANS.find((k) => k.match(String(name || ""), String(stockUrl || ""))) || null;
+}
+
 function cleanText(v, max) { return String(v ?? "").trim().slice(0, max); }
 function cleanPrice(v) {
   const n = Number(v);
@@ -101,7 +122,12 @@ export function normalizeRestockPlan(p) {
     // alt_url: fourth verdict source (aggregator), tried only after
     // stock/order/fallback all fail; seed plans backfilled by id.
     alt_url: cleanText(p.alt_url, 600) ||
-      (DEFAULT_RESTOCK_PLANS.find((d) => d.id === id)?.alt_url || ""),
+      (DEFAULT_RESTOCK_PLANS.find((d) => d.id === id)?.alt_url || "") ||
+      (knownAltPlan(name, stockUrl)?.alt_url || ""),
+    // alt_name: plan name as printed on the aggregator page, used for
+    // window matching there when it differs from the panel name.
+    alt_name: cleanText(p.alt_name, 120) ||
+      (knownAltPlan(name, stockUrl)?.alt_name || ""),
     enabled: p.enabled !== false,
     status: ["in", "out", "unknown"].includes(p.status) ? p.status : "unknown",
     last_result: ["in", "out", "unknown", ""].includes(p.last_result) ? p.last_result : "",
@@ -485,7 +511,7 @@ function markerVerdict(text) {
 // Stock verdict for one plan. When the plan's distinctive token appears
 // on the page (store list pages carry many plans), judge by the text
 // window around it; otherwise judge the whole page.
-export function parseStock(html, planName = "") {
+export function parseStock(html, planName = "", altName = "") {
   const raw = String(html || "");
   // Structured data first: PickMyVPS (and WHMCS-style stores) embed
   // JSON-LD Product.offers.availability; it is unambiguous where the
@@ -506,13 +532,15 @@ export function parseStock(html, planName = "") {
   // provider word (store list pages print "SSD KVM 1GB", not
   // "TNAHosting SSD KVM 1GB"), trailing phrases, then distinctive
   // alphanumeric tokens (incl. short ones like 1GB).
-  const words = String(planName || "").split(/[\s·]+/).filter(Boolean);
   const candSet = new Set();
-  for (let n = words.length; n >= 2; n--)
-    candSet.add(words.slice(words.length - n).join(" "));
-  if (words.length > 2) candSet.add(words.slice(1).join(" "));
-  for (const w of words)
-    if (/[A-Za-z]/.test(w) && /\d/.test(w) && w.length >= 3) candSet.add(w);
+  for (const nm of [planName, altName]) {
+    const words = String(nm || "").split(/[\s·]+/).filter(Boolean);
+    for (let n = words.length; n >= 2; n--)
+      candSet.add(words.slice(words.length - n).join(" "));
+    if (words.length > 2) candSet.add(words.slice(1).join(" "));
+    for (const w of words)
+      if (/[A-Za-z]/.test(w) && /\d/.test(w) && w.length >= 3) candSet.add(w);
+  }
   const tokens = [...candSet].filter((w) => w.length >= 3)
     .sort((a, b) => b.length - a.length);
   const lower = text.toLowerCase();
@@ -539,12 +567,33 @@ export function parseStock(html, planName = "") {
     const inD = dists(IN_MARKERS), outD = dists(OUT_MARKERS);
     for (const m of wl.matchAll(/\b[1-9]\d*\s*available\b|[1-9]\d*\s*个可用/g))
       (m.index >= at ? inD.after : inD.before).push(Math.abs(m.index - at));
+    // Card-header badge (KiX aggregator, 2027-01-01): status printed
+    // BEFORE the plan name ("DediRock Out of stock Promo 2 GB KVM VPS
+    // LA … DediRock In stock Promo 2 GB KVM VPS NY"). Only an exact
+    // in/out-of-stock badge ending within a brand word of the name
+    // counts from before; a previous plan's "Order Now"/"N Available"
+    // before the name still must not leak in.
+    const badgeDist = (markers) => {
+      let best = Infinity;
+      for (const m of markers) {
+        let j = wl.indexOf(m);
+        while (j >= 0) {
+          const gap = at - (j + m.length);
+          if (gap >= 0 && gap <= 24) best = Math.min(best, at - j);
+          j = wl.indexOf(m, j + 1);
+        }
+      }
+      return best;
+    };
     const pick = (d, useAfter) => {
       const arr = useAfter ? d.after : d.before;
       return arr.length ? Math.min(...arr) : Infinity;
     };
     const useAfter = inD.after.length > 0 || outD.after.length > 0;
-    const inDist = pick(inD, useAfter), outDist = pick(outD, useAfter);
+    const inDist = Math.min(pick(inD, useAfter),
+      badgeDist(["in stock", "有货"]));
+    const outDist = Math.min(pick(outD, useAfter),
+      badgeDist(["out of stock", "sold out", "售罄"]));
     const v = inDist === Infinity && outDist === Infinity ? "unknown"
       : inDist < outDist ? "in" : "out";
     if (v !== "unknown") return v;
@@ -1075,7 +1124,8 @@ export function queueProbeTask(cfg, plan, nowSec) {
       && nowSec - (existing.queued_at || 0) < 600)
     return existing;
   cfg.probe_tasks = (cfg.probe_tasks || []).filter((t) => t.plan_id !== plan.id);
-  const task = { plan_id: plan.id, name: plan.name, urls,
+  const task = { plan_id: plan.id,
+    name: plan.alt_name ? plan.name + " " + plan.alt_name : plan.name, urls,
     nonce: `${plan.id}-${nowSec}-${Math.random().toString(36).slice(2, 8)}`,
     queued_at: nowSec, assigned_to: "", assigned_at: 0,
     tried: existing && JSON.stringify(existing.urls) === JSON.stringify(urls)
@@ -1219,7 +1269,7 @@ export async function applyProbeResults(cfg, results, nowSec, { notifyFn, persis
         diagParts.push(`${label}${pg.status || "失败"}${isChallengePage(pg.text) ? "人机验证" : ""}`);
         continue;
       }
-      let v = parseStock(pg.text, plan.name);
+      let v = parseStock(pg.text, plan.name, label === "聚合站" ? plan.alt_name : "");
       let note = stockHit(pg.text, plan.name);
       if (label === "聚合站") {
         const fresh = altFreshness(pg.text, nowSec);
@@ -1322,7 +1372,7 @@ export async function runRestockTick(cfg, nowSec, { fetchFn, notifyFn, persistFn
       if (verdict !== "unknown" || !url || triedUrls.has(url)) continue;
       triedUrls.add(url);
       const alt = await cachedFetch(url);
-      let av = alt.ok ? parseStock(alt.text, plan.name) : "unknown";
+      let av = alt.ok ? parseStock(alt.text, plan.name, label === "聚合站" ? plan.alt_name : "") : "unknown";
       let note = alt.ok ? stockHit(alt.text, plan.name) : "";
       if (label === "聚合站" && alt.ok) {
         // Fourth ring: aggregator verdict only with fresh data.

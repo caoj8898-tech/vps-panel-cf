@@ -3039,6 +3039,44 @@ async function main() {
       ok(DASHBOARD_HTML.includes('class="rfix"') && DASHBOARD_HTML.includes("fixRestockPlan")
         && DASHBOARD_HTML.includes('action: "fix_plan"'),
         "fix button beside unknown error wired to fix_plan");
+      // Dedirock promo LA (Alex user-added, 2027-01-01): merchant
+      // pages 403 Worker AND probes, so fix never resolved. Known
+      // aggregator ring (KiX, rechecked 30min) backfilled by
+      // name/url match; status badge sits BEFORE the plan name and
+      // the next card is In stock — must still judge this plan out.
+      const kixPage = "<p>DediRock Out of stock</p><h3>Promo 2 GB KVM VPS LA</h3>"
+        + "<p>1 vCPU 2 GB RAM 30 GB SSD 1.95 TB traffic 1 Gbps Los Angeles</p>"
+        + "<p>$12.88/yr billed yearly</p>"
+        + "<p>DediRock In stock</p><h3>Promo 2 GB KVM VPS NY</h3>"
+        + "<p>1 vCPU 2 GB RAM 30 GB SSD New York $12.88/yr</p>";
+      eq(parseStock(kixPage, "促销 2 GB KVM VPS 洛杉矶", "Promo 2 GB KVM VPS LA"),
+        "out", "kix badge-before-name: LA out despite NY in stock");
+      eq(parseStock(kixPage.replace("Out of stock", "In stock"),
+        "促销 2 GB KVM VPS 洛杉矶", "Promo 2 GB KVM VPS LA"),
+        "in", "kix badge-before-name: LA in when badge flips");
+      const cfgDedi = normalizeRestock({ seeded: true, enabled: true,
+        interval_min: 20, last_check_at: 0, plans: [
+          { id: "user-dedi", name: "促销 2 GB KVM VPS 洛杉矶", enabled: true,
+            status: "unknown", last_result: "unknown",
+            last_error: "库存页被拦截403，探针代查中",
+            stock_url: "https://billing.dedirock.com/index.php/store/promo-vps-los-angeles",
+            order_url: "https://billing.dedirock.com/index.php/store/promo-vps-los-angeles" }] });
+      eq(cfgDedi.plans[0].alt_url, "https://cloud.kixtools.com/en/provider/dedirock",
+        "dedirock promo LA aggregator ring backfilled");
+      eq(cfgDedi.plans[0].alt_name, "Promo 2 GB KVM VPS LA",
+        "dedirock aggregator alt_name backfilled");
+      await runRestockTick(cfgDedi, tnaNow + 7200, { notifyFn: uNotify,
+        probeAvailable: true, force: true, onlyPlanId: "user-dedi",
+        fetchFn: async (url) => String(url).includes("kixtools")
+          ? new Response(kixPage) : new Response("cf", { status: 403 }) });
+      eq(cfgDedi.plans[0].last_result, "out",
+        "dedirock fix: aggregator verdict sold out");
+      eq(cfgDedi.plans[0].last_error, "",
+        "dedirock fix: error cleared, button disappears");
+      ok(cfgDedi.plans[0].last_diag.includes("聚合站200"),
+        "dedirock diag names aggregator ring", cfgDedi.plans[0].last_diag);
+      eq(cfgDedi.probe_tasks.length, 0,
+        "dedirock fix: no probe task left queued");
     }
     // Mobile restock button sits just below the domain-reminder line:
     // top:-48px (up 8px from -40), title row reserve unchanged.
