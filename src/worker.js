@@ -226,12 +226,13 @@ export function specTotalBytes(srv, kind, measured, deviceTotal = 0) {
 
 // ---------- time / period / alive ----------
 // period_tz: "utc" = UTC midnight reset; "local" = Beijing time (UTC+8)
-// midnight reset. Oracle servers always reset at Beijing midnight
-// (Alex 2027-01-01, matching the Oracle backend stats window he set to
-// Beijing time), whatever period_tz was stored before; other providers
-// keep their stored reset timezone.
+// midnight reset. Oracle servers always reset at UTC midnight: Oracle's
+// official traffic cycle is the UTC calendar month (the brief Beijing
+// reset in v20270101.1 was reverted at Alex's word 2027-01-01), whatever
+// period_tz was stored before; other providers keep their stored reset
+// timezone.
 export function periodTz(srv) {
-  if (isOracleType(srv)) return "local";
+  if (isOracleType(srv)) return "utc";
   return String(srv?.period_tz || "").trim().toLowerCase() === "utc" ? "utc" : "local";
 }
 function wallClock(srv, tsSec) {
@@ -1520,7 +1521,7 @@ function normalizeServerInput(body, existing = {}, nowSec = Math.floor(Date.now(
   }
   if (body.used_offset !== undefined) srv.used_offset = Math.trunc(num(body.used_offset));
   if (body.used_offset_period !== undefined) srv.used_offset_period = String(body.used_offset_period || "");
-  if (isOracleType(srv)) srv.period_tz = "local";
+  if (isOracleType(srv)) srv.period_tz = "utc";
   return srv;
 }
 async function createServer(db, body, nowSec) {
