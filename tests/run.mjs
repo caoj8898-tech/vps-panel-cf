@@ -77,6 +77,11 @@ async function main() {
     const ts2 = Math.floor(Date.UTC(2026, 11, 26, 20, 0, 0) / 1000);
     eq(periodKey({ reset_day: 27, period_tz: "utc" }, ts2), "2026-11-27", "period reset27 UTC");
     eq(periodKey({ reset_day: 27, period_tz: "local" }, ts2), "2026-12-27", "period reset27 Beijing");
+    // Oracle always Beijing reset even if stored period_tz=utc (2027-01-01);
+    // non-Oracle utc servers keep UTC.
+    eq(periodKey({ id: "oracle", name: "伦敦", reset_day: 1, period_tz: "utc" }, ts), "2027-01-01", "oracle stored utc still Beijing reset");
+    eq(periodKey({ id: "x1", name: "伦敦", server_type: "oracle", reset_day: 1, period_tz: "utc" }, ts), "2027-01-01", "manual oracle type Beijing reset");
+    eq(periodKey({ id: "dd", name: "DD", reset_day: 1, period_tz: "utc" }, ts), "2026-12-01", "non-oracle utc unchanged");
   }
   // --- alive days ---
   {
@@ -138,7 +143,7 @@ async function main() {
     const c1 = await req(env, "/api/settings/servers", { method: "POST", headers: AUTH, body: { id: "oracle", name: "甲骨文-圣何塞", country: "us", quota_gb: 10000, net_mode: "tx", reset_day: 1, expire_date: "2027-10-02" } });
     eq(c1.status, 200, "create server oracle");
     oracleToken = c1.json.server.token;
-    eq(c1.json.server.period_tz, "utc", "oracle defaults period_tz utc");
+    eq(c1.json.server.period_tz, "local", "oracle defaults period_tz Beijing");
     eq(c1.json.server.show_alive, true, "oracle defaults show_alive on");
     // Same account ID again = second machine on that account (Alex 2026-12-31):
     // displayed ID stays "oracle", name tells machines apart, quota inherited.

@@ -225,12 +225,15 @@ export function specTotalBytes(srv, kind, measured, deviceTotal = 0) {
 }
 
 // ---------- time / period / alive ----------
-// period_tz: "utc" = UTC midnight reset (Oracle, aligns official calendar
-// month); "local" = Beijing time (UTC+8) midnight reset. NOTE: old panel
-// "local" was the panel host timezone (DD host was UTC); on Cloudflare there
-// is no host timezone, so local is defined as Beijing time. Servers that
-// must keep UTC-midnight reset should be set to period_tz=utc.
-export function periodTz(srv) { return String(srv?.period_tz || "").trim().toLowerCase() === "utc" ? "utc" : "local"; }
+// period_tz: "utc" = UTC midnight reset; "local" = Beijing time (UTC+8)
+// midnight reset. Oracle servers always reset at Beijing midnight
+// (Alex 2027-01-01, matching the Oracle backend stats window he set to
+// Beijing time), whatever period_tz was stored before; other providers
+// keep their stored reset timezone.
+export function periodTz(srv) {
+  if (isOracleType(srv)) return "local";
+  return String(srv?.period_tz || "").trim().toLowerCase() === "utc" ? "utc" : "local";
+}
 function wallClock(srv, tsSec) {
   const offset = periodTz(srv) === "utc" ? 0 : 8 * 3600;
   const d = new Date((tsSec + offset) * 1000);
@@ -1429,7 +1432,7 @@ async function handlePair(req, db, settings, nowSec, fetchFn = fetch) {
 }
 
 // ---------- settings CRUD ----------
-function normalizeServerInput(body, existing = {}) {
+function normalizeServerInput(body, existing = {}, nowSec = Math.floor(Date.now() / 1000)) {
   const srv = { ...existing };
   if (body.name !== undefined) srv.name = String(body.name ?? "").trim();
   if (body.country !== undefined) srv.country = normalizeCountryCode(body.country);
@@ -1483,7 +1486,6 @@ function normalizeServerInput(body, existing = {}) {
       // Alive days = calendar days since creation (creation day = day 1),
       // so a manual value converts back to a manual creation date and
       // keeps counting from there.
-      const nowSec = Math.floor(Date.now() / 1000);
       const [ty, tm, td] = beijingDateStr(nowSec).split("-").map(Number);
       const dt = new Date(Date.UTC(ty, tm - 1, td) - Math.max(0, days - 1) * 86400000);
       srv.created_manual = fmtDate(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
@@ -1514,13 +1516,14 @@ function normalizeServerInput(body, existing = {}) {
   }
   if (body.used_offset_gb !== undefined && body.used_offset_gb !== null && body.used_offset_gb !== "") {
     srv.used_offset = Math.round(num(body.used_offset_gb) * GIB);
-    srv.used_offset_period = periodKey(srv, Math.floor(Date.now() / 1000));
+    srv.used_offset_period = periodKey(srv, nowSec);
   }
   if (body.used_offset !== undefined) srv.used_offset = Math.trunc(num(body.used_offset));
   if (body.used_offset_period !== undefined) srv.used_offset_period = String(body.used_offset_period || "");
+  if (isOracleType(srv)) srv.period_tz = "local";
   return srv;
 }
-async function createServer(db, body) {
+async function createServer(db, body, nowSec) {
   const accountId = String(body.id || "").trim();
   if (!/^[A-Za-z0-9\-_]+$/.test(accountId)) {
     return { error: "服务器 ID 只能用英文字母、数字、- 和 _（不能有空格或中文），如 oracle、dedirock-la", status: 400 };
@@ -1536,12 +1539,12 @@ async function createServer(db, body) {
     name, token: String(body.token || "") || randToken(),
     flag: "", country: "", tags: [], quota_gb: 0, quota_unit: "gib", reset_day: 1, net_mode: "tx",
     expire_date: "", last_ip: "",
-    period_tz: isOracleServer({ id: accountId, name }) ? "utc" : "local",
+    period_tz: "local",
     show_alive: true, show_alive_set: true, created_manual: "",
     server_type: ["oracle", "vps"].includes(body.server_type) ? body.server_type : "auto",
     throttle: { enabled: false, pct: 80, mbps: 5 }, cutoff: { enabled: false, pct: 95 },
   };
-  srv = normalizeServerInput(body, srv);
+  srv = normalizeServerInput(body, srv, nowSec);
   srv.id = id; srv.account_id = siblings.length ? accountIdOf(siblings[0]) : accountId; srv.name = name;
   if (!num(srv.quota_gb) && siblings.length) srv.quota_gb = Math.max(...siblings.map((x) => quotaBytes(x))) / GIB;
   if (!srv.token) srv.token = randToken();
@@ -1687,10 +1690,9 @@ export async function importData(db, data, nowSec) {
         period_tz: "local", show_alive: false, created_manual: "",
         throttle: { enabled: false, pct: 80, mbps: 5 }, cutoff: { enabled: false, pct: 95 },
       };
-      srv = normalizeServerInput(raw, srv);
+      srv = normalizeServerInput(raw, srv, nowSec);
       srv.id = id;
       if (idOk(raw.account_id)) srv.account_id = String(raw.account_id);
-      if (raw.period_tz === undefined && isOracleServer(srv)) srv.period_tz = "utc";
       if (raw.show_alive === undefined && isOracleServer(srv)) srv.show_alive = true; srv.show_alive_set = true;
       if (raw.created !== undefined) srv.created = cleanCreated(raw.created, nowSec) || "";
       if (raw.created_auto) srv.created_auto = cleanCreated(raw.created_auto, nowSec) || "";
@@ -2405,7 +2407,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
           acctCount[k] = (acctCount[k] || 0) + 1;
           acctGb[k] = Math.round(((acctGb[k] || 0) + ownGb[srv.id]) * 100) / 100;
         }
-        return list.map((srv) => ({ ...srv, ...geoView(srv), country: normalizeCountryCode(srv.country), show_alive: showDays(srv),
+        return list.map((srv) => ({ ...srv, ...geoView(srv), country: normalizeCountryCode(srv.country), show_alive: showDays(srv), period_tz: periodTz(srv),
           account_id: accountIdOf(srv), monthly_used_gb: ownGb[srv.id],
           spec_auto_mem_gb: autoSpecGb(srv, "mem", stateTotals[srv.id]?.mem_total),
           spec_auto_disk_gb: autoSpecGb(srv, "disk", stateTotals[srv.id]?.disk_total, stateTotals[srv.id]?.disk_device_total),
@@ -2455,7 +2457,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
   if (path === "/api/settings/servers" && method === "POST") {
     const { data, error } = await readJson(req);
     if (error) return json({ error: "请求格式不对" }, error);
-    const r = await createServer(db, data);
+    const r = await createServer(db, data, nowSec);
     return r.error ? json({ error: r.error }, r.status) : json({ ok: true, server: r.server, account_count: r.account_count || 1 });
   }
   const srvMatch = path.match(/^\/api\/settings\/servers\/([^/]+)$/);
@@ -2477,7 +2479,7 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
     }
     const { data, error } = await readJson(req);
     if (error) return json({ error: "请求格式不对" }, error);
-    let updated = normalizeServerInput(data, srv);
+    let updated = normalizeServerInput(data, srv, nowSec);
     updated.id = id; // internal key stays (history/monthly/bindings key on it)
     // ID and name are editable after creation (Alex 2026-12-31). The shown
     // ID is account_id; renaming it only changes that field, so the archive,
