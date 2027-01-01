@@ -106,10 +106,9 @@ export function normalizeRestockPlan(p) {
     status: ["in", "out", "unknown"].includes(p.status) ? p.status : "unknown",
     last_result: ["in", "out", "unknown", ""].includes(p.last_result) ? p.last_result : "",
     last_checked_at: Math.max(0, Math.trunc(Number(p.last_checked_at) || 0)),
-    // last_fix_at: last 修复-button click only. The fix rate limit
-    // must NOT use last_checked_at: an auto round stamps that, so
-    // Alex's first fix click seconds after an auto check was
-    // wrongly told "8 秒后再点" (2027-01-01).
+    // last_fix_at: last 修复-button click, diagnostic only. There
+    // is NO fix rate limit (removed 2027-01-01 after Alex was told
+    // "7 秒后再点修复" retrying a still-unknown plan).
     last_fix_at: Math.max(0, Math.trunc(Number(p.last_fix_at) || 0)),
     coupon: cleanText(p.coupon, 64),
     coupon_note: cleanText(p.coupon_note, 200),

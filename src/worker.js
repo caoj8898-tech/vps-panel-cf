@@ -2714,12 +2714,12 @@ export async function handleFetch(req, env, fetchFn = fetch, nowSec = Math.floor
       if (!plan.enabled)
         return json({ ok: false, error: "这一档开关关着，先打开再修复",
           restock: restockView(cfg, nowSec) }, 409);
-      // Rate-limit repeated fix clicks only (last_fix_at), never the
-      // first click after an auto round stamped last_checked_at.
-      const wait = 10 - (nowSec - (plan.last_fix_at || 0));
-      if (plan.last_fix_at && wait > 0)
-        return json({ ok: false, error: `刚查过，${wait} 秒后再点修复`,
-          wait_sec: wait, restock: restockView(cfg, nowSec) }, 429);
+      // No server rate limit on 修复 (Alex 2027-01-01: still told
+      // "7 秒后再点" after a fix attempt that stayed unknown).
+      // The button disables itself while a fix is in flight, and
+      // this is an admin-only single-plan recheck, so a repeat tap
+      // after it returns must run immediately. last_fix_at is kept
+      // only as a diagnostic stamp.
       plan.last_fix_at = nowSec;
       settings.restock = JSON.stringify(cfg);
       await setSetting(db, "restock", settings.restock);

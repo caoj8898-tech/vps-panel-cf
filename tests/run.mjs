@@ -2674,6 +2674,15 @@ async function main() {
         "check button busy state prevents repeat taps");
       ok(DASHBOARD_HTML.includes("restockPollStart") && DASHBOARD_HTML.includes("probe_tasks"),
         "sheet polls for probe results while open");
+      // 修复 twice 3s apart: both run, never "秒后再点修复".
+      let fr = await req(envCron, "/api/restock", { method: "POST", headers: authCron,
+        now: T0 + 400, fetchFn: manualFetch, body: { action: "fix_plan", id: "seed-gc-az" } });
+      eq(fr.json.ok, true, "fix_plan first click runs");
+      eq(fr.json.checked, 1, "fix_plan checks only that plan");
+      fr = await req(envCron, "/api/restock", { method: "POST", headers: authCron,
+        now: T0 + 403, fetchFn: manualFetch, body: { action: "fix_plan", id: "seed-gc-az" } });
+      eq(fr.json.ok, true, "fix_plan retry 3s later runs, no rate limit");
+      eq(fr.json.checked, 1, "fix_plan retry rechecks that plan");
     }
 
     // PickMyVPS real page structure (fetched 2026-12-30): visible 售罄
@@ -3270,17 +3279,17 @@ async function main() {
       ok(cfgU.probe_tasks[0].tried.includes("dd"), "silent probe counted as tried");
       ok(AGENT_SH.includes("个可用") && AGENT_SH.includes("无货")
         && AGENT_SH.includes("立即购买"), "agent snippet keys carry zh stock markers");
-      // Fix-button rate limit: first click after an auto round must
-      // not be blocked (last_checked_at is auto-stamped); only
-      // repeated fix clicks (last_fix_at) are limited.
+      // Fix button has NO server rate limit (Alex 2027-01-01 20:59:
+      // retrying a still-unknown plan was told "7 秒后再点修复").
+      // The button only disables itself while in flight.
       const workerSrc = await (await import("node:fs/promises"))
         .readFile(new URL("../src/worker.js", import.meta.url), "utf8");
-      ok(workerSrc.includes("plan.last_fix_at") && !workerSrc.includes("10 - (nowSec - (plan.last_checked_at"),
-        "fix rate limit uses last_fix_at, not auto last_checked_at");
+      ok(!workerSrc.includes("秒后再点修复"),
+        "fix button: no rate-limit rejection left in worker");
       eq(normalizeRestock({ seeded: true, plans: [{ id: "d", name: "促销 2 GB KVM VPS 洛杉矶",
         stock_url: "https://billing.dedirock.com/index.php/store/promo-vps-los-angeles",
-        last_checked_at: T0, last_fix_at: 0 }] }).plans[0].last_fix_at, 0,
-        "last_fix_at defaults 0: first fix click never rate-limited");
+        last_checked_at: T0, last_fix_at: T0 }] }).plans[0].last_fix_at, T0,
+        "last_fix_at kept as diagnostic stamp only");
     }
 
     // ---- Backup round-trip: ALL settings identical after restore ----
