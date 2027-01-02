@@ -1907,8 +1907,8 @@ async function main() {
       ok(!!mOrd, "orderedCarrierPings logic found");
       if (mOrd) {
         const ord = new Function(mOrd[0].replace(/\nfunction ipBadgeHtml$/, "") + ";return orderedCarrierPings;")();
-        eq(ord([{ label: "电信" }, { label: "移动" }, { label: "联通" }]).map((x) => x.label).join(","), "电信,联通,移动", "carrier order unicom before mobile");
-        eq(ord([{ label: "移动" }, { label: "联通" }, { label: "电信" }]).map((x) => x.label).join(","), "电信,联通,移动", "carrier order normalized regardless of report order");
+        eq(ord([{ label: "电信" }, { label: "移动" }, { label: "联通" }]).map((x) => x.label).join(","), "电信,移动,联通", "carrier order mobile before unicom");
+        eq(ord([{ label: "移动" }, { label: "联通" }, { label: "电信" }]).map((x) => x.label).join(","), "电信,移动,联通", "carrier order normalized regardless of report order");
       }
       ok(DASHBOARD_HTML.includes("const pills = orderedPings.map") && DASHBOARD_HTML.includes("const lossRow = orderedPings.map"), "latency and loss rows share carrier order");
     }
